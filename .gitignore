@@ -1,0 +1,15 @@
+# Dados (nao vao para o GitHub: podem ter informacoes reais dos produtores)
+lactia.db
+demo.db
+backups/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+
+# Segredos
+.env
+.streamlit/secrets.toml
