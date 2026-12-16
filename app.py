@@ -22,7 +22,7 @@ from lactia import visual
 
 NOME = "FazendIA"
 st.set_page_config(page_title=f"{NOME} · Gestão inteligente da fazenda", page_icon="🌾",
-                   layout="wide", initial_sidebar_state="expanded")
+                   layout="wide", initial_sidebar_state="auto")
 visual.aplicar_estilo(st)
 
 MODULOS = ["🏠 Início", "🤖 Assistente IA", "🥛 Leite e produtores", "🚜 Fazenda e custos",
