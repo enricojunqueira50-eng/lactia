@@ -27,7 +27,7 @@ def _pagina(pdf, item: dict, mes: str, laticinio: str) -> None:
     pdf.set_text_color(255, 255, 255)
     pdf.set_font("Helvetica", "B", 20)
     pdf.set_xy(15, 9)
-    pdf.cell(0, 9, "FazendIA - Demonstrativo de Pagamento")
+    pdf.cell(0, 9, "Agro Mind Dairy - Demonstrativo de Pagamento")
     pdf.set_font("Helvetica", "", 11)
     pdf.set_xy(15, 19)
     pdf.cell(0, 7, f"{laticinio}  |  Referência: {nome_mes(mes)}")
@@ -70,7 +70,7 @@ def _pagina(pdf, item: dict, mes: str, laticinio: str) -> None:
     pdf.set_y(-30)
     pdf.set_font("Helvetica", "", 8)
     pdf.set_text_color(*cinza)
-    pdf.multi_cell(0, 4, f"Gerado pelo FazendIA em {date.today():%d/%m/%Y}. Valores calculados pelas "
+    pdf.multi_cell(0, 4, f"Gerado pelo Agro Mind Dairy em {date.today():%d/%m/%Y}. Valores calculados pelas "
                          "regras de pagamento por qualidade cadastradas no sistema. "
                          "Em caso de dúvida, procure o laticínio.")
 

@@ -1,4 +1,4 @@
-"""Visual do FazendIA: cores, fontes e blocos de HTML da tela inicial.
+"""Visual do Agro Mind Dairy: cores, fontes e blocos de HTML da tela inicial.
 
 Paleta:
     verde escuro  #12321f  (marca, títulos)
@@ -35,7 +35,7 @@ h3 {{ color: {VERDE_ESCURO}; font-weight: 700 !important; }}
 [data-testid="stSidebar"] [data-testid="stExpander"] {{ border-color: rgba(255,255,255,.2); }}
 [data-testid="stSidebar"] input, [data-testid="stSidebar"] [data-baseweb="select"] * {{ color: #12321f !important; }}
 
-.fz-marca {{ font-size: 1.9rem; font-weight: 800; letter-spacing: -.02em; line-height: 1; margin: .2rem 0 .2rem; }}
+.fz-marca {{ font-size: 1.55rem; font-weight: 800; letter-spacing: -.02em; line-height: 1; margin: .2rem 0 .2rem; }}
 .fz-marca b {{ color: #7fdc9f !important; }}
 .fz-slogan {{ font-size: .85rem; opacity: .8; margin-bottom: 1rem; }}
 
@@ -84,9 +84,11 @@ def aplicar_estilo(st) -> None:
     st.markdown(CSS, unsafe_allow_html=True)
 
 
-def marca_html(nome: str = "FazendIA") -> str:
-    base, ia = (nome[:-2], nome[-2:]) if nome.endswith("IA") else (nome, "")
-    return (f'<div class="fz-marca">🌾 {escape(base)}<b>{escape(ia)}</b></div>'
+def marca_html(nome: str = "Agro Mind Dairy") -> str:
+    """Logo da barra lateral: a última palavra do nome fica em verde claro."""
+    partes = nome.rsplit(" ", 1)
+    base, destaque = (partes[0] + " ", partes[1]) if len(partes) == 2 else (nome, "")
+    return (f'<div class="fz-marca">🌾 {escape(base)}<b>{escape(destaque)}</b></div>'
             '<div class="fz-slogan">Gestão inteligente da fazenda e do leite</div>')
 
 

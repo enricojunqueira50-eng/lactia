@@ -1,4 +1,4 @@
-"""Assistente de chat do FazendIA: responde perguntas sobre a fazenda e importação.
+"""Assistente de chat do Agro Mind Dairy: responde perguntas sobre a fazenda e importação.
 
 Funciona de dois jeitos:
 
@@ -30,7 +30,7 @@ MODELO_PADRAO = os.getenv("LACTIA_MODELO", "claude-sonnet-5-5")
 MAX_TOKENS = 1024
 LIMITE_PERGUNTAS = 30   # por sessão, para não gastar créditos à toa no site público
 
-SISTEMA = """Você é o assistente do FazendIA, um sistema de gestão inteligente para fazendas no Brasil: lavoura, pecuária de leite e de corte, e comercialização (incluindo importação de lácteos).
+SISTEMA = """Você é o assistente do Agro Mind Dairy, um sistema de gestão inteligente para fazendas no Brasil: lavoura, pecuária de leite e de corte, e comercialização (incluindo importação de lácteos).
 Responda em português do Brasil, de forma clara, curta e prática, como um consultor do agro experiente conversando com o produtor.
 
 Você pode responder QUALQUER pergunta sobre a fazenda, por exemplo:
@@ -38,7 +38,7 @@ Você pode responder QUALQUER pergunta sobre a fazenda, por exemplo:
 - Pecuária: gado de leite e de corte, nutrição, silagem, reprodução, bezerros, sanidade, qualidade do leite (CCS, CBT), bem-estar.
 - Gestão: custos, fluxo de caixa, preço, comercialização, crédito rural (Plano Safra, Pronaf, Pronamp), seguro, CAR e meio ambiente, mão de obra, máquinas.
 - Importação e mercado: câmbio, frete, impostos (II, IPI, PIS, COFINS, ICMS), Mercosul e quando importar compensa.
-- Uso do próprio FazendIA: lançar frases, fechar o mês, gerar PDFs, ler alertas.
+- Uso do próprio Agro Mind Dairy: lançar frases, fechar o mês, gerar PDFs, ler alertas.
 
 Regras:
 - Use os DADOS DA FAZENDA abaixo quando a pergunta for sobre os números do usuário. Cite os valores.

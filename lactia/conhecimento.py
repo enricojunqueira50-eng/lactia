@@ -196,7 +196,7 @@ TEMAS = {
             "- Controle o **custo por unidade**: por litro, por arroba, por saca ou por hectare.\n"
             "- Diferencie **custo operacional** (o que sai do bolso) de **custo total** (com depreciação e remuneração da terra e do capital).\n"
             "- Faça o **fluxo de caixa** mês a mês para não faltar dinheiro na entressafra.\n\n"
-            "No FazendIA, a aba **Fazenda** já calcula o custo por litro do mês."),
+            "No Agro Mind Dairy, a aba **Fazenda** já calcula o custo por litro do mês."),
     },
     "Armazenagem de grãos": {
         "chaves": ["armazenar", "armazenagem", "secagem", "umidade do grao", "silo bolsa", "graos", "armazem"],
