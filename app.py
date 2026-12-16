@@ -26,8 +26,24 @@ with st.sidebar:
     st.header("🎨 Aparência")
     fundo = st.selectbox("Fundo do painel", FUNDOS, index=0)
 aplicar_fundo(st, fundo)
-st.title("🥛 LactIA — Inteligência para Laticínios")
-st.caption("Fazenda • Laticínio • Importação")
+st.markdown("""
+<style>
+.lactia-topo {margin: 0 0 1.2rem 0;}
+.lactia-logo {font-size: clamp(2.6rem, 7vw, 4.2rem); font-weight: 800; line-height: 1;
+  letter-spacing: -0.02em; color: #1f3d2b;}
+.lactia-logo b {color: #2e8b57;}
+.lactia-sub {display: block; margin-top: .45rem; font-size: clamp(1.05rem, 2.6vw, 1.35rem);
+  font-weight: 500; color: #3d4a3f;}
+.lactia-tags {display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .7rem;}
+.lactia-tags span {background: #e6f2e9; color: #1f5f3a; border-radius: 999px;
+  padding: .2rem .75rem; font-size: .85rem; font-weight: 600;}
+</style>
+<div class="lactia-topo">
+  <div class="lactia-logo">🥛 Lact<b>IA</b></div>
+  <span class="lactia-sub">Inteligência artificial para o leite — da fazenda ao mercado</span>
+  <div class="lactia-tags"><span>🚜 Fazenda</span><span>🏭 Laticínio</span><span>🌎 Importação</span></div>
+</div>
+""", unsafe_allow_html=True)
 
 with st.sidebar:
     st.header("🎬 Demonstração")
