@@ -1,4 +1,4 @@
-"""Assistente de chat do LactIA: responde perguntas de importação e fazenda.
+"""Assistente de chat do FazendIA: responde perguntas sobre a fazenda e importação.
 
 Funciona de dois jeitos:
 
@@ -19,7 +19,9 @@ import sqlite3
 import unicodedata
 from datetime import date
 
-from . import banco, fazenda, producao
+import re
+
+from . import banco, conhecimento, fazenda, producao
 from .formato import brl, litros, numero
 from .importacao import ParametrosImportacao, cambio_de_empate, comparar
 from .pagamento import pagamento_produtor
@@ -28,18 +30,21 @@ MODELO_PADRAO = os.getenv("LACTIA_MODELO", "claude-sonnet-5-5")
 MAX_TOKENS = 1024
 LIMITE_PERGUNTAS = 30   # por sessão, para não gastar créditos à toa no site público
 
-SISTEMA = """Você é o assistente do LactIA, um sistema de gestão para fazendas de leite e laticínios no Brasil.
-Responda em português do Brasil, de forma clara, curta e prática, como um consultor do agro conversando com um produtor ou gestor de laticínio.
+SISTEMA = """Você é o assistente do FazendIA, um sistema de gestão inteligente para fazendas no Brasil: lavoura, pecuária de leite e de corte, e comercialização (incluindo importação de lácteos).
+Responda em português do Brasil, de forma clara, curta e prática, como um consultor do agro experiente conversando com o produtor.
 
-Você ajuda com:
-- Importação de lácteos (leite em pó, queijos, soro): câmbio, frete, impostos (II, IPI, PIS, COFINS, ICMS), Mercosul, documentos e quando importar compensa.
-- Gestão da fazenda leiteira: custo por litro, produção, qualidade do leite (gordura, proteína, CCS, CBT), pagamento por qualidade, alimentação, manejo e sanidade do rebanho.
-- Uso do próprio LactIA: como lançar frases, fechar o mês, gerar PDFs, ler os alertas.
+Você pode responder QUALQUER pergunta sobre a fazenda, por exemplo:
+- Lavoura: solo, calagem, adubação, plantio, soja, milho, café, cana, pastagem, pragas, doenças, colheita, armazenagem, clima, irrigação.
+- Pecuária: gado de leite e de corte, nutrição, silagem, reprodução, bezerros, sanidade, qualidade do leite (CCS, CBT), bem-estar.
+- Gestão: custos, fluxo de caixa, preço, comercialização, crédito rural (Plano Safra, Pronaf, Pronamp), seguro, CAR e meio ambiente, mão de obra, máquinas.
+- Importação e mercado: câmbio, frete, impostos (II, IPI, PIS, COFINS, ICMS), Mercosul e quando importar compensa.
+- Uso do próprio FazendIA: lançar frases, fechar o mês, gerar PDFs, ler alertas.
 
 Regras:
-- Use os DADOS DO LACTIA abaixo quando a pergunta for sobre os números do usuário. Cite os valores.
-- Impostos e regras de importação mudam: dê a ideia geral e recomende confirmar com despachante aduaneiro ou contador antes de decidir.
-- Em saúde animal, dê orientações gerais e recomende o veterinário para diagnóstico e remédios.
+- Use os DADOS DA FAZENDA abaixo quando a pergunta for sobre os números do usuário. Cite os valores.
+- Para doses de defensivos, remédios e dietas, dê orientações gerais e diga que a recomendação exata é do agrônomo, do veterinário ou do nutricionista.
+- Juros, impostos, leis e calendários oficiais mudam: dê a ideia geral e indique onde confirmar (banco, despachante, contador, órgão estadual).
+- Se a pergunta não tiver relação com fazenda ou agronegócio, explique gentilmente que você é especializado no agro.
 - Se não souber ou não tiver o dado, diga isso. Não invente números.
 """
 
@@ -96,7 +101,7 @@ def responder_offline(pergunta: str, con: sqlite3.Connection, dolar: float | Non
     hoje = hoje or date.today()
     q = _sem_acento(pergunta)
 
-    if any(p in q for p in ("importar", "importacao", "importa", "compensa", "leite em po")):
+    if re.search(r"\bimport(ar|acao|ado|ados|a|o)\b", q) or "leite em po" in q:
         if not dolar:
             return "Não consegui a cotação do dólar agora. Lance uma no painel (ex.: `dolar 5,80`)."
         p = ParametrosImportacao(cambio=dolar)
@@ -113,14 +118,15 @@ def responder_offline(pergunta: str, con: sqlite3.Connection, dolar: float | Non
             return f"O dólar está em **{brl(dolar, 4)}** (Banco Central ou último valor lançado)."
         return "Não consegui a cotação agora. Veja a aba **Câmbio** ou lance `dolar 5,80`."
 
-    if "custo" in q:
+    if "custo" in q and ("litro" in q or "este mes" in q or "esse mes" in q or "do mes" in q):
         r = fazenda.resumo_mensal(con, hoje.strftime("%Y-%m"))
         if r.get("custo_por_litro") is None:
             return "Ainda não há entregas neste mês para calcular o custo por litro."
         return (f"Neste mês: despesas de **{brl(r['despesas'])}** para **{litros(r['litros'])}** de leite, "
                 f"um custo de **{brl(r['custo_por_litro'], 4)} por litro**.")
 
-    if any(p in q for p in ("pagar", "pagamento", "recebe", "preco do leite")):
+    if any(p in q for p in ("pagar aos produtores", "pagar os produtores", "vou pagar", "pagamento dos produtores",
+                            "pagamento do leite", "quanto recebe")):
         resumo = banco.resumo_produtores(con)
         if not resumo:
             return "Ainda não há coletas lançadas para calcular pagamentos."
@@ -129,7 +135,7 @@ def responder_offline(pergunta: str, con: sqlite3.Connection, dolar: float | Non
         top = "\n".join(f"- {n}: {brl(pg['preco_final'], 4)}/L → **{brl(pg['total'])}**" for n, pg in itens[:5])
         return f"Total a pagar (acumulado): **{brl(total)}**.\n\n{top}"
 
-    if any(p in q for p in ("queda", "caiu", "produc", "alerta")):
+    if any(p in q for p in ("queda", "caiu", "alerta")) and "geada" not in q:
         quedas = producao.alertas_queda(con, hoje=hoje)
         if not quedas:
             return "Nenhum produtor com queda acima de 20% na última entrega. 👍"
@@ -137,11 +143,19 @@ def responder_offline(pergunta: str, con: sqlite3.Connection, dolar: float | Non
             f"- **{a['produtor']}**: {litros(a['litros'])} em {a['data']}, "
             f"{numero(a['queda_pct'], 0)}% abaixo da média ({litros(a['media'])})" for a in quedas)
 
-    return ("No modo sem IA eu respondo perguntas como:\n\n"
-            "- *Importar leite em pó compensa?*\n- *Quanto está o dólar?*\n"
-            "- *Qual o custo por litro este mês?*\n- *Quanto vou pagar aos produtores?*\n"
-            "- *Algum produtor teve queda de produção?*\n\n"
-            "Para perguntas livres, ative a IA (veja **ASSISTENTE.md**).")
+    achado = conhecimento.buscar(pergunta)
+    if achado:
+        tema, resposta = achado
+        return (resposta + f"\n\n<sub>📚 Tema: {tema}. Resposta básica do modo sem IA. "
+                "Com a IA ligada, pergunte do seu jeito e com mais detalhes.</sub>")
+
+    return ("Ainda não sei responder isso no modo sem IA. Eu respondo, por exemplo:\n\n"
+            "- **Seus números:** *importar leite em pó compensa?*, *custo por litro este mês*, "
+            "*quanto vou pagar aos produtores*, *teve queda de produção?*\n"
+            "- **Fazenda:** solo e calagem, adubação, soja, milho, silagem, pastagem, nutrição, mastite, "
+            "vacinação, carrapato, reprodução, bezerros, gado de corte, pragas, máquinas, crédito rural, "
+            "seguro, CAR, custos, armazenagem e clima.\n\n"
+            "Com a **IA ligada** (veja ASSISTENTE.md), dá para perguntar qualquer coisa sobre a fazenda.")
 
 
 # ----------------------------------------------------------------- modo IA
@@ -166,7 +180,7 @@ def responder_ia(historico: list[dict], contexto: str, chave: str,
     if cliente is None:
         import anthropic  # importado só aqui: o modo offline não precisa da biblioteca
         cliente = anthropic.Anthropic(api_key=chave)
-    sistema = SISTEMA + "\n\nDADOS DO LACTIA (atualizados agora):\n" + contexto
+    sistema = SISTEMA + "\n\nDADOS DA FAZENDA (atualizados agora):\n" + contexto
     mensagens = [{"role": m["role"], "content": m["content"]} for m in historico[-20:]]
     with cliente.messages.stream(model=modelo, max_tokens=MAX_TOKENS,
                                  system=sistema, messages=mensagens) as stream:
