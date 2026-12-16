@@ -532,45 +532,30 @@ def tela_assistente():
 
 
 def tela_whatsapp():
-    esq, dir_ = st.columns([1.15, 1])
-    with esq:
-        st.markdown(f"**Simulador da conversa** — você está no celular de **{PROD['nome']}**.")
-        if "wa" not in ss or ss.get("wa_produtor") != PROD["id"]:
-            ss.wa = {"sessao": whatsapp.nova_sessao(PROD["id"]),
-                     "msgs": [("bot", f"Olá, {PROD['nome']}! " + whatsapp.MENU)]}
-            ss.wa_produtor = PROD["id"]
-        caixa = st.container(height=460, border=True)
-        with caixa:
-            for quem, texto in ss.wa["msgs"]:
-                with st.chat_message("user" if quem == "eu" else "assistant", avatar="🧑‍🌾" if quem == "eu" else "🌾"):
-                    st.markdown(texto.replace("\n", "  \n"))
-        rapidas = ["score", "quanto posso financiar?", "simular 300 mil 5 anos 10%", "gastei 15 mil com ração", "mercado"]
-        cols = st.columns(len(rapidas))
-        clicada = None
-        for c, r in zip(cols, rapidas):
-            if c.button(r, key=f"wa-{r}", width="stretch"):
-                clicada = r
-        msg = st.chat_input("Mensagem do produtor no WhatsApp...", key="wa-input") or clicada
-        if msg:
-            ss.wa["msgs"].append(("eu", msg))
-            ss.wa["msgs"].append(("bot", whatsapp.responder(msg, ss.wa["sessao"], PROD, PRECOS)))
-            st.rerun()
-        if ss.wa["sessao"]["lancamentos"]:
-            st.caption("Despesas registradas pelo WhatsApp: " + ", ".join(
-                f"{brl(x['valor'])} ({x['categoria']})" for x in ss.wa["sessao"]["lancamentos"]))
-    with dir_:
-        st.markdown("#### Como colocar no WhatsApp de verdade")
-        st.markdown(
-            "1. Criar um app em **Meta for Developers** e adicionar o produto **WhatsApp** (API oficial da Meta).\n"
-            "2. Pegar o **token**, o **Phone number ID** e o **App secret**.\n"
-            "3. Hospedar o servidor `whatsapp_bot/servidor.py` (ex.: Render ou Railway) com essas chaves como variáveis.\n"
-            "4. No painel da Meta, apontar o **webhook** para `https://SEU-SERVIDOR/webhook` com o seu verify token.\n"
-            "5. Cadastrar quais telefones são de quais produtores (`AGROCREDIT_TELEFONES`).")
-        st.markdown(visual.aviso_html(
-            "A Meta cobra pelas mensagens conforme o tipo e o país; confira a tabela vigente no site da Meta. "
-            "Peça autorização do produtor antes de enviar mensagens (opt-in) e trate os dados pela LGPD."),
-            unsafe_allow_html=True)
-        st.caption("Guia completo: arquivo WHATSAPP.md do projeto.")
+    st.markdown(f"**Simulador da conversa** — você está no celular de **{PROD['nome']}**.")
+    if "wa" not in ss or ss.get("wa_produtor") != PROD["id"]:
+        ss.wa = {"sessao": whatsapp.nova_sessao(PROD["id"]),
+                 "msgs": [("bot", f"Olá, {PROD['nome']}! " + whatsapp.MENU)]}
+        ss.wa_produtor = PROD["id"]
+    caixa = st.container(height=520, border=True)
+    with caixa:
+        for quem, texto in ss.wa["msgs"]:
+            with st.chat_message("user" if quem == "eu" else "assistant", avatar="🧑‍🌾" if quem == "eu" else "🌾"):
+                st.markdown(texto.replace("\n", "  \n"))
+    rapidas = ["score", "quanto posso financiar?", "simular 300 mil 5 anos 10%", "gastei 15 mil com ração", "mercado"]
+    cols = st.columns(len(rapidas))
+    clicada = None
+    for c, r in zip(cols, rapidas):
+        if c.button(r, key=f"wa-{r}", width="stretch"):
+            clicada = r
+    msg = st.chat_input("Mensagem do produtor no WhatsApp...", key="wa-input") or clicada
+    if msg:
+        ss.wa["msgs"].append(("eu", msg))
+        ss.wa["msgs"].append(("bot", whatsapp.responder(msg, ss.wa["sessao"], PROD, PRECOS)))
+        st.rerun()
+    if ss.wa["sessao"]["lancamentos"]:
+        st.caption("Despesas registradas pelo WhatsApp: " + ", ".join(
+            f"{brl(x['valor'])} ({x['categoria']})" for x in ss.wa["sessao"]["lancamentos"]))
 
 
 def tela_carteira():
