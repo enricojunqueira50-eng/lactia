@@ -1,621 +1,593 @@
-"""Agro Mind Dairy - gestão inteligente da fazenda e do leite (painel web).
+"""AgroCredit AI - inteligência de crédito para o agronegócio (painel web para bancos e cooperativas).
 
-Rodar:  streamlit run app.py
+Rodar no computador:  streamlit run app.py
+Todos os produtores da demonstração são fictícios.
 """
 
-import os
-from datetime import date
-
+import altair as alt
 import pandas as pd
 import streamlit as st
 
-from lactia import assistente, backup, banco, cambio, demo, fazenda, fechamento, producao
-from lactia.relatorio import gerar_pdf, nome_mes
-from lactia.formato import brl, descrever, litros, numero
-from lactia.importacao import (ParametrosImportacao, cambio_de_empate, comparar,
-                               simular_cambio)
-from lactia.interpretador import interpretar
-from lactia.validacao import verificar
-from lactia.tema import FOTO_URL, FUNDOS, aplicar_fundo
-from lactia.pagamento import pagamento_produtor
-from lactia import visual
+from agrocredit import (AVISO_DECISAO, agroscore, assistente, dossie, expansao, financas, mercado,
+                        riscos, simulador, visual, whatsapp)
+from agrocredit.formato import brl, numero, pct, vezes
+from agrocredit.produtores import ATIVIDADES, Carteira, novo_produtor
 
-NOME = "Agro Mind Dairy"
-st.set_page_config(page_title=f"{NOME} · Gestão inteligente da fazenda", page_icon="🌾",
-                   layout="wide", initial_sidebar_state="auto")
-visual.aplicar_estilo(st)
+st.set_page_config(page_title="AgroCredit AI · Inteligência financeira para quem produz",
+                   page_icon="🌾", layout="wide", initial_sidebar_state="auto")
 
-MODULOS = ["🏠 Início", "🤖 Assistente IA", "🥛 Leite e produtores", "🚜 Fazenda e custos",
-           "🌎 Mercado e importação"]
-if "modulo" not in st.session_state:
-    st.session_state.modulo = MODULOS[0]
+
+@st.cache_data(show_spinner=False)
+def fundo_uri() -> str:
+    return visual.fundo_data_uri()
+
+
+FUNDO = fundo_uri()
+st.markdown(visual.css(FUNDO), unsafe_allow_html=True)
+
+MODULOS = ["🏠 Início", "📊 Análise de crédito", "🧮 Simulador", "🚜 Expansão", "📈 Mercado",
+           "🤖 Assistente IA", "💬 WhatsApp", "🗂️ Carteira e cadastro"]
+VERDE, AZUL, DOURADO, VERMELHO = "#1f8a54", "#0b2540", "#d6a334", "#c0392b"
+
+ss = st.session_state
+if "modulo" not in ss:
+    ss.modulo = MODULOS[0]
+if "carteira" not in ss:
+    ss.carteira = Carteira()
+if "ajustes_preco" not in ss:
+    ss.ajustes_preco = {}
+carteira: Carteira = ss.carteira
+for _chave in ("modulo", "produtor_id"):          # trocas pedidas por telas (aplicadas antes dos widgets)
+    if f"_ir_{_chave}" in ss:
+        ss[_chave] = ss.pop(f"_ir_{_chave}")
 
 
 def ir_para(modulo: str) -> None:
-    st.session_state.modulo = modulo
-
-
-# ---------------------------------------------------------------- Barra lateral
-with st.sidebar:
-    st.markdown(visual.marca_html(NOME), unsafe_allow_html=True)
-    st.radio("Módulos", MODULOS, key="modulo", label_visibility="collapsed")
-    st.divider()
-    with st.expander("⚙️ Configurações"):
-        fundo = st.selectbox("Fundo do painel", FUNDOS, index=0)
-        modo_demo = st.toggle("Usar dados de demonstração",
-                              value=(os.getenv("LACTIA_DEMO") == "1"  # no site online:
-                                     or os.path.exists(os.path.join(os.path.dirname(__file__), "SITE_DEMO"))),
-                              help="Abre um banco separado (demo.db) com 10 produtores e 3 meses "
-                                   "de dados fictícios. Seus dados reais não são alterados.")
-        if modo_demo and st.button("Recriar dados de demonstração"):
-            demo.recriar_demo().close()
-            st.rerun()
-aplicar_fundo(st, fundo)
-
-if modo_demo:
-    con = demo.conectar_demo()
-else:
-    con = banco.conectar()
-    backup.backup_diario(banco.CAMINHO_PADRAO)  # 1 cópia automática por dia
-
-with st.sidebar:
-    with st.expander("💾 Backup"):
-        if modo_demo:
-            st.caption("Backup desligado no modo demonstração.")
-        else:
-            copias = backup.listar_backups(banco.CAMINHO_PADRAO)
-            st.caption(f"{len(copias)} cópia(s) na pasta backups/. "
-                       + (f"Última: {copias[-1].stem.split('_', 1)[1].replace('_', ' ')}" if copias else ""))
-            if st.button("Fazer backup agora"):
-                destino = backup.fazer_backup(banco.CAMINHO_PADRAO)
-                st.success(f"Backup salvo: {destino.name}" if destino else "Ainda não há dados para salvar.")
-    if modo_demo:
-        st.caption("🎬 Modo demonstração: dados fictícios.")
+    ss.modulo = modulo
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def dolar_hoje():
-    """Cotação do dólar no Banco Central, guardada por 1 hora."""
-    return cambio.cotacao_atual()
+def dolar_selic():
+    return mercado.dolar(), mercado.selic()
 
 
-def salvar_registro(registro: dict) -> bool:
-    """Salva mostrando erro amigável se o mês estiver fechado."""
+@st.cache_data(ttl=3600, show_spinner=False)
+def historico_dolar():
     try:
-        return banco.salvar(con, registro)
-    except fechamento.MesFechadoError as exc:
-        st.error(f"🔒 {exc}")
-        return False
+        from lactia.cambio import buscar_historico
+        return buscar_historico(dias=120)
+    except Exception:
+        return []
 
 
-def avisar_queda(registro: dict) -> None:
-    """Tarefa 5: depois de salvar uma coleta, avisa se a produção caiu."""
-    itens = registro.get("registros") or [registro]
-    nomes = [i["produtor"] for i in itens if i.get("tipo") == "coleta"]
-    for a in producao.alertas_queda(con, produtores=nomes) if nomes else []:
-        st.warning(f"📉 {a['produtor']} entregou {litros(a['litros'])}, "
-                   f"{numero(a['queda_pct'], 0)}% abaixo da média dos últimos 7 dias "
-                   f"({litros(a['media'])}).")
+PRECOS = mercado.precos(ss.ajustes_preco)
 
-# ---------------------------------------------------------------- Assistente (chat)
-def tela_assistente():
-    st.subheader("🤖 Pergunte ao Agro Mind Dairy")
-    chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
-    dolar_chat = dolar_hoje() or banco.ultimo_cambio(con, "USD")
-    if chave:
-        st.caption("Respostas com inteligência artificial (Claude), usando os dados da sua fazenda. "
-                   "Confira valores importantes antes de decidir.")
-    else:
-        st.caption("Modo sem IA: respondo os números da sua fazenda e mais de 20 temas do agro "
-                   "(solo, soja, milho, pasto, silagem, sanidade, crédito...). "
-                   "Para perguntas livres, ative a IA (veja ASSISTENTE.md).")
+# ---------------------------------------------------------------- Barra lateral
+with st.sidebar:
+    st.markdown(visual.marca_html(), unsafe_allow_html=True)
+    st.radio("Módulos", MODULOS, key="modulo", label_visibility="collapsed")
+    st.divider()
+    produtores = carteira.todos()
+    nomes = {p["id"]: f"{p['nome']} ({p['uf']})" for p in produtores}
+    if ss.get("produtor_id") not in nomes:
+        ss.produtor_id = produtores[0]["id"]
+    st.selectbox("👤 Produtor em análise", list(nomes), format_func=nomes.get, key="produtor_id")
+    st.caption("Carteira de demonstração com dados fictícios.")
 
-    if "chat" not in st.session_state:
-        st.session_state.chat = [{"role": "assistant", "content":
-            "Olá! Sou o assistente do **Agro Mind Dairy**. Pode perguntar **qualquer coisa sobre a fazenda**: "
-            "lavoura, solo, pasto, gado de leite e de corte, sanidade, custos, crédito rural, "
-            "e também sobre **importação** e o mercado."}]
-
-    c_limpar, _ = st.columns([1, 4])
-    if c_limpar.button("🧹 Nova conversa"):
-        st.session_state.chat = st.session_state.chat[:1]
-        st.rerun()
-
-    for m in st.session_state.chat:
-        with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else "🧑‍🌾"):
-            st.markdown(m["content"])
-
-    sugestoes = ["Importar leite em pó compensa hoje?", "Como fazer calagem do solo?",
-                 "Como controlar carrapato?", "Qual o custo por litro este mês?"]
-    escolhida = None
-    cols = st.columns(len(sugestoes))
-    for col, texto in zip(cols, sugestoes):
-        if col.button(texto, key=f"sug-{texto}"):
-            escolhida = texto
-
-    pergunta = st.chat_input("Pergunte qualquer coisa sobre a sua fazenda...") or escolhida
-    perguntas_feitas = sum(1 for m in st.session_state.chat if m["role"] == "user")
-    if pergunta and perguntas_feitas >= assistente.LIMITE_PERGUNTAS:
-        st.warning("Limite de perguntas desta conversa atingido. Clique em 'Nova conversa'.")
-    elif pergunta:
-        st.session_state.chat.append({"role": "user", "content": pergunta})
-        with st.chat_message("user", avatar="🧑‍🌾"):
-            st.markdown(pergunta)
-        with st.chat_message("assistant", avatar="🌾"):
-            if chave:
-                try:
-                    contexto = assistente.montar_contexto(con, dolar_chat)
-                    resposta = st.write_stream(assistente.responder_ia(
-                        [m for m in st.session_state.chat if m is not st.session_state.chat[0]],
-                        contexto, chave))
-                except Exception as exc:
-                    resposta = ("Não consegui falar com a IA agora (" + type(exc).__name__ +
-                                "). Respondendo no modo sem IA:\n\n" +
-                                assistente.responder_offline(pergunta, con, dolar_chat))
-                    st.markdown(resposta)
-            else:
-                resposta = assistente.responder_offline(pergunta, con, dolar_chat)
-                st.markdown(resposta)
-        st.session_state.chat.append({"role": "assistant", "content": resposta})
-
-# ---------------------------------------------------------------- Lançar
-def tela_lancar():
-    st.subheader("Escreva do jeito que você fala")
-    st.markdown(
-        "- `produtor Joao entregou 420 litros ontem`\n"
-        "- `Joao 420, Maria 310, Pedro 150 litros`\n"
-        "- `Joao gordura 3,6 proteina 3,2 ccs 250 cbt 80`\n"
-        "- `gastei 850 de racao`\n"
-        "- `vendi 200 kg de queijo por 9.000`\n"
-        "- `dolar 5,40` ou `peso argentino 0,0055`")
-    frase = st.text_input("Frase")
-    if st.button("Lançar") and frase:
-        st.session_state.pop("lancamento_pendente", None)
-        reg = interpretar(frase)
-        datas = [r.get("data") or date.today().isoformat()
-                 for r in (reg.get("registros") or [reg])]
-        if reg.get("tipo") in ("coleta", "lote", "qualidade", "despesa", "venda") and any(
-                fechamento.mes_fechado(con, d) for d in datas):
-            st.error(f"🔒 O mês {datas[0][:7]} já foi fechado. Reabra na aba Fechamento para lançar.")
-            reg = {"tipo": "bloqueado"}
-        registros_produtor = (reg.get("registros", []) if reg.get("tipo") == "lote"
-                              else [reg] if reg.get("tipo") in ("coleta", "qualidade") else [])
-        sugestoes = []
-        for indice, item in enumerate(registros_produtor):
-            nome = item.get("produtor")
-            sugestao = banco.sugerir_produtor(con, nome) if nome else None
-            if sugestao:
-                sugestoes.append((indice, nome, sugestao))
-        alertas = verificar(con, reg)  # Tarefa 17: valores absurdos
-        if reg["tipo"] == "bloqueado":
-            pass
-        elif sugestoes or alertas:
-            st.session_state["lancamento_pendente"] = {
-                "registro": reg,
-                "sugestoes": sugestoes,
-                "alertas": alertas,
-                "frase": frase,
-            }
-        elif salvar_registro(reg):
-            st.success(f"✅ Entendi e salvei — {descrever(reg)}")
-            avisar_queda(reg)
-        else:
-            st.warning("Não entendi essa frase. Ensine o interpretador (veja TAREFAS.md).")
-
-    pendente = st.session_state.get("lancamento_pendente")
-    if pendente and pendente["frase"] != frase:
-        st.info("Há uma sugestão pendente para outra frase. Clique em Lançar para atualizá-la.")
-    elif pendente and not pendente["sugestoes"]:
-        # Só alertas de valor: confirmar ou cancelar
-        st.error("⚠️ Confira antes de salvar:\n\n" +
-                 "\n".join(f"- {a}" for a in pendente["alertas"]))
-        salvar_assim, cancelar = st.columns(2)
-        with salvar_assim:
-            if st.button("Está certo, salvar mesmo assim", key="salvar_alerta"):
-                registro = pendente["registro"]
-                if salvar_registro(registro):
-                    st.session_state.pop("lancamento_pendente", None)
-                    st.success(f"✅ Registro salvo — {descrever(registro)}")
-                    avisar_queda(registro)
-        with cancelar:
-            if st.button("Cancelar e corrigir a frase", key="cancelar_alerta"):
-                st.session_state.pop("lancamento_pendente", None)
-                st.info("Lançamento cancelado. Corrija a frase e clique em Lançar.")
-    elif pendente:
-        sugestoes = pendente["sugestoes"]
-        if pendente.get("alertas"):
-            st.error("⚠️ Confira antes de salvar:\n\n" +
-                     "\n".join(f"- {a}" for a in pendente["alertas"]))
-        texto = "; ".join(f"{nome} → {sugestao}" for _, nome, sugestao in sugestoes)
-        st.warning(f"Produtor não cadastrado. Você quis dizer: {texto}?")
-        corrigir, manter = st.columns(2)
-        with corrigir:
-            if st.button("Corrigir para a sugestão e lançar", key="corrigir_produtor"):
-                registro = pendente["registro"]
-                alvos = (registro.get("registros", []) if registro.get("tipo") == "lote"
-                         else [registro])
-                for indice, _, sugestao in sugestoes:
-                    alvos[indice]["produtor"] = sugestao
-                if salvar_registro(registro):
-                    st.session_state.pop("lancamento_pendente", None)
-                    st.success(f"✅ Registro corrigido e salvo — {descrever(registro)}")
-                    avisar_queda(registro)
-                else:
-                    st.error("Não foi possível salvar o registro corrigido.")
-        with manter:
-            if st.button("Salvar com o nome informado", key="manter_produtor"):
-                registro = pendente["registro"]
-                if salvar_registro(registro):
-                    st.session_state.pop("lancamento_pendente", None)
-                    st.success(f"✅ Registro salvo — {descrever(registro)}")
-                    avisar_queda(registro)
-                else:
-                    st.warning("Não entendi essa frase. Ensine o interpretador (veja TAREFAS.md).")
-
-# ---------------------------------------------------------------- Fazenda
-def tela_fazenda():
-    st.subheader("Custo médio da fazenda por litro")
-    mes_selecionado = st.date_input("Mês de referência", value=date.today())
-    resumo_mes = fazenda.resumo_mensal(con, mes_selecionado.strftime("%Y-%m"))
-    c1, c2, c3 = st.columns(3)
-    c1.metric("Despesas do mês", brl(resumo_mes['despesas']))
-    c2.metric("Leite entregue no mês", litros(resumo_mes['litros']))
-    custo = resumo_mes["custo_por_litro"]
-    c3.metric("Custo por litro", brl(custo, 4) + "/L" if custo is not None else "Sem entregas")
-    if custo is None:
-        st.info("Lance as coletas do mês para calcular o custo por litro.")
-
-    st.subheader("📉 Alertas de queda de produção")
-    st.caption("Última entrega de cada produtor comparada com a média dos 7 dias anteriores.")
-    quedas = producao.alertas_queda(con)
-    if quedas:
-        st.dataframe(pd.DataFrame([{
-            "Produtor": a["produtor"], "Data": a["data"], "Entregou": litros(a["litros"]),
-            "Média 7 dias": litros(a["media"]), "Queda": f"{numero(a['queda_pct'], 0)}%"}
-            for a in quedas]), width="stretch", hide_index=True)
-    else:
-        st.success("Nenhuma queda acima de 20%. 👍")
-
-# ---------------------------------------------------------------- Pagamento
-def tela_pagamento():
-    st.subheader("Pagamento por qualidade")
-    resumo = banco.resumo_produtores(con)
-    if not resumo:
-        st.info("Lance coletas e análises na aba 'Lançar'.")
-    else:
-        linhas = []
-        for r in resumo:
-            pg = pagamento_produtor(r["litros"], r)
-            linhas.append({
-                "Produtor": r["produtor"], "Litros": r["litros"],
-                "Gordura %": r["gordura"], "Proteína %": r["proteina"],
-                "CCS": r["ccs"], "CBT": r["cbt"],
-                "R$/L": pg["preco_final"], "Total R$": pg["total"]})
-        df = pd.DataFrame(linhas)
-        st.dataframe(df, width="stretch")
-        st.metric("Total a pagar", brl(df['Total R$'].sum()))
-
-# ---------------------------------------------------------------- Fechamento
-def tela_fechamento():
-    st.subheader("📅 Fechamento do mês")
-    st.caption("Calcula o pagamento de todos os produtores, gera o PDF de cada um e trava "
-               "os lançamentos do mês.")
-    meses = [r[0] for r in con.execute(
-        "SELECT DISTINCT substr(data, 1, 7) FROM coletas ORDER BY 1 DESC")]
-    if not meses:
-        st.info("Lance coletas para poder fechar um mês.")
-    else:
-        mes_sel = st.selectbox("Mês", meses, format_func=nome_mes)
-        if fechamento.mes_fechado(con, mes_sel):
-            itens = fechamento.itens_fechados(con, mes_sel)
-            st.success(f"🔒 {nome_mes(mes_sel).capitalize()} está fechado.")
-        else:
-            itens = fechamento.calcular_mes(con, mes_sel)
-            st.warning("Prévia — este mês ainda está aberto.")
-
-        df_f = pd.DataFrame([{
-            "Produtor": i["produtor"], "Litros": litros(i["litros"]),
-            "R$/L": brl(i["preco_final"], 4), "Total": brl(i["total"])} for i in itens])
-        st.dataframe(df_f, width="stretch", hide_index=True)
-        c1, c2 = st.columns(2)
-        c1.metric("Leite no mês", litros(sum(i["litros"] for i in itens)))
-        c2.metric("Total a pagar", brl(sum(i["total"] for i in itens)))
-
-        if fechamento.mes_fechado(con, mes_sel):
-            st.markdown("**📄 Demonstrativos em PDF**")
-            laticinio = st.text_input("Nome do laticínio no PDF", value="Laticínio Agro Mind Dairy")
-            try:
-                st.download_button("Baixar PDF de todos os produtores",
-                                   gerar_pdf(itens, mes_sel, laticinio),
-                                   file_name=f"pagamentos_{mes_sel}.pdf", mime="application/pdf")
-                escolhido = st.selectbox("Ou um produtor só", [i["produtor"] for i in itens])
-                item = next(i for i in itens if i["produtor"] == escolhido)
-                st.download_button(f"Baixar PDF de {escolhido}", gerar_pdf([item], mes_sel, laticinio),
-                                   file_name=f"pagamento_{mes_sel}_{escolhido}.pdf",
-                                   mime="application/pdf")
-            except RuntimeError as exc:
-                st.error(str(exc))
-            with st.expander("Reabrir o mês"):
-                st.caption("Use só para corrigir erros. O mês volta a aceitar lançamentos.")
-                if st.checkbox("Confirmo que quero reabrir este mês", key="conf-reabrir") and \
-                        st.button("Reabrir mês"):
-                    fechamento.reabrir_mes(con, mes_sel)
-                    st.rerun()
-        else:
-            confirma = st.checkbox(f"Confirmo os valores de {nome_mes(mes_sel)} e quero fechar o mês",
-                                   key="conf-fechar")
-            if st.button("🔒 Fechar mês", disabled=not confirma, type="primary"):
-                try:
-                    r = fechamento.fechar_mes(con, mes_sel)
-                except ValueError as exc:
-                    st.error(str(exc))
-                else:
-                    st.success(f"Mês fechado: {litros(r['litros'])}, total {brl(r['total'])}.")
-                    st.rerun()
-
-# ---------------------------------------------------------------- Importação
-def tela_importacao():
-    st.subheader("Leite em pó importado x leite local")
-    st.warning("Impostos simplificados e valores de EXEMPLO. Confirme alíquotas "
-               "com despachante/contador antes de decidir.")
-
-    cambio_bcb = dolar_hoje()
-    if cambio_bcb:
-        cambio_padrao, origem = cambio_bcb, "Banco Central (hoje)"
-    elif banco.ultimo_cambio(con, "USD"):
-        cambio_padrao, origem = banco.ultimo_cambio(con, "USD"), "último valor lançado"
-    else:
-        cambio_padrao, origem = 5.40, "valor de exemplo (sem internet)"
-    st.caption(f"Dólar inicial: {brl(cambio_padrao, 4)} — fonte: {origem}")
-    c1, c2, c3 = st.columns(3)
-    with c1:
-        fob = st.number_input("Preço FOB (US$/kg)", value=3.50, step=0.05)
-        frete = st.number_input("Frete (US$/kg)", value=0.15, step=0.01)
-        seguro = st.number_input("Seguro (%)", value=0.5, step=0.1)
-        dolar = st.number_input("Dólar (R$)", value=float(cambio_padrao), step=0.01)
-    with c2:
-        ii = st.number_input("Imposto de Importação (%)", value=0.0, step=0.5)
-        ipi = st.number_input("IPI (%)", value=0.0, step=0.5)
-        pis = st.number_input("PIS (%)", value=2.10, step=0.05)
-        cofins = st.number_input("COFINS (%)", value=9.65, step=0.05)
-    with c3:
-        icms = st.number_input("ICMS (%)", value=18.0, step=0.5)
-        desp = st.number_input("Despesas no Brasil (R$/kg)", value=0.40, step=0.05)
-        lpk = st.number_input("Litros de leite por kg de pó", value=8.0, step=0.1)
-        local = st.number_input("Preço do leite local (R$/L)", value=2.50, step=0.05)
-
-    p = ParametrosImportacao(fob, frete, seguro, dolar, ii, ipi, pis, cofins, icms, desp, lpk)
-    res = comparar(p, local)
-
-    m1, m2, m3 = st.columns(3)
-    m1.metric("Importado (R$/L equiv.)", brl(res['importado_litro'], 3))
-    m2.metric("Local (R$/L)", brl(res['local_litro'], 3))
-    empate = cambio_de_empate(p, local)
-    m3.metric("Dólar de empate", brl(empate))
-    st.success(f"**{res['decisao']}** — diferença de {brl(abs(res['diferenca_por_litro']), 3)}/L")
-
-    # Tarefa 10: alerta de oportunidade
-    folga = (empate - dolar) / dolar * 100
-    if dolar < empate:
-        st.warning(f"⚠️ Atenção: importar está compensando. O dólar está {numero(folga, 1)}% "
-                   f"abaixo do dólar de empate ({brl(empate)}).")
-    else:
-        st.info(f"Importar só compensa se o dólar cair para {brl(empate)} "
-                f"(queda de {numero(-folga, 1)}%).")
-
-    st.markdown("**E se o dólar mudar?**")
-    st.dataframe(pd.DataFrame(simular_cambio(p, local)), width="stretch")
-
-    with st.expander("Detalhe dos impostos por kg"):
-        st.json(res["detalhe"])
-
-# ---------------------------------------------------------------- Câmbio
-def tela_cambio():
-    st.subheader("Dólar — Banco Central")
-    dias = st.slider("Dias de histórico", 30, 365, 90)
-    try:
-        hist = cambio.buscar_historico(dias)
-        df = pd.DataFrame(hist, columns=["data", "dolar"])
-        df["data"] = pd.to_datetime(df["data"], dayfirst=True)
-        st.line_chart(df.set_index("data"))
-        prev = cambio.prever(df["dolar"].tolist(), 30)
-        st.metric("Previsão em 30 dias úteis (tendência)", brl(prev['previsao']),
-                  help="Modelo simples, só para estudo.")
-        st.caption(f"Faixa provável: {brl(prev['faixa_min'])} a {brl(prev['faixa_max'])} "
-                   f"• tendência {prev['direcao']}")
-    except Exception as e:
-        st.error(f"Não consegui buscar o câmbio ({e}). Lance manualmente: 'dolar 5,40'.")
-
-# -------------------------------------------------------------- Histórico
-def tela_historico():
-    st.subheader("Histórico de coletas, análises e despesas")
-    registros = banco.listar_historico(con)
-    if not registros:
-        st.info("Ainda não há coletas, análises ou despesas para mostrar.")
-    else:
-        nomes_tipos = {
-            "coleta": "Coleta",
-            "qualidade": "Análise de qualidade",
-            "despesa": "Despesa",
-        }
-        colunas = {
-            "tipo": "Tipo", "id": "ID", "data": "Data", "produtor": "Produtor",
-            "litros": "Litros", "gordura": "Gordura %", "proteina": "Proteína %",
-            "ccs": "CCS", "cbt": "CBT", "descricao": "Descrição", "valor": "Valor (R$)",
-        }
-        df_historico = pd.DataFrame(registros).rename(columns=colunas)
-        df_historico["Tipo"] = df_historico["Tipo"].map(nomes_tipos)
-        st.dataframe(df_historico, hide_index=True, width="stretch")
-
-        por_chave = {f"{r['tipo']}:{r['id']}": r for r in registros}
-
-        def rotulo_registro(chave):
-            registro = por_chave[chave]
-            detalhe = registro.get("produtor") or registro.get("descricao") or ""
-            return (f"{nomes_tipos[registro['tipo']]} · #{registro['id']} · "
-                    f"{registro['data']} · {detalhe}")
-
-        selecionado = st.selectbox(
-            "Selecione um registro para corrigir ou apagar",
-            options=list(por_chave),
-            format_func=rotulo_registro,
-        )
-        registro = por_chave[selecionado]
-        campos_por_tipo = {
-            "coleta": ("data", "produtor", "litros"),
-            "qualidade": ("data", "produtor", "gordura", "proteina", "ccs", "cbt"),
-            "despesa": ("data", "descricao", "valor"),
-        }
-        campos = campos_por_tipo[registro["tipo"]]
-        valores_iniciais = {campo: registro[campo] for campo in campos}
-        config_editor = {
-            "data": st.column_config.TextColumn("Data (AAAA-MM-DD)", required=True),
-            "produtor": st.column_config.TextColumn("Produtor"),
-            "descricao": st.column_config.TextColumn("Descrição"),
-            "litros": st.column_config.NumberColumn("Litros", min_value=0.0001),
-            "gordura": st.column_config.NumberColumn("Gordura %"),
-            "proteina": st.column_config.NumberColumn("Proteína %"),
-            "ccs": st.column_config.NumberColumn("CCS"),
-            "cbt": st.column_config.NumberColumn("CBT"),
-            "valor": st.column_config.NumberColumn("Valor (R$)", min_value=0),
-        }
-
-        with st.form(key=f"form-historico-{selecionado}"):
-            editado = st.data_editor(
-                pd.DataFrame([valores_iniciais]),
-                hide_index=True,
-                num_rows="fixed",
-                column_config={campo: config_editor[campo] for campo in campos},
-                width="stretch",
-            )
-            salvar_edicao = st.form_submit_button("Salvar alterações")
-
-        if salvar_edicao:
-            dados = {}
-            for campo in campos:
-                valor = editado.iloc[0][campo]
-                if pd.isna(valor):
-                    valor = None
-                elif isinstance(valor, pd.Timestamp):
-                    valor = valor.date().isoformat()
-                dados[campo] = valor
-            try:
-                atualizado = banco.atualizar(con, registro["tipo"], registro["id"], dados)
-            except ValueError as exc:
-                st.error(str(exc))
-            else:
-                if atualizado:
-                    st.success("Registro atualizado.")
-                    st.rerun()
-                else:
-                    st.error("O registro não foi encontrado; atualize o histórico e tente novamente.")
-
-        confirmar = st.checkbox(
-                "Confirmo que quero apagar este registro permanentemente.",
-                key=f"confirmar-apagar-{selecionado}",
-        )
-        if st.button("Apagar registro", disabled=not confirmar):
-                try:
-                    apagado = banco.apagar(con, registro["tipo"], registro["id"])
-                except ValueError as exc:
-                    st.error(str(exc))
-                else:
-                    if apagado:
-                        st.success("Registro apagado.")
-                        st.rerun()
-                    else:
-                        st.error("O registro não foi encontrado; atualize o histórico e tente novamente.")
-
-# ------------------------------------------------------------- Produtores
-def tela_produtores():
-    st.subheader("Cadastro de produtores")
-    with st.form("form-produtor"):
-        nome_produtor = st.text_input("Nome do produtor")
-        telefone_produtor = st.text_input("Telefone")
-        fazenda_produtor = st.text_input("Fazenda")
-        rota_produtor = st.text_input("Rota de coleta")
-        salvar_cadastro = st.form_submit_button("Cadastrar ou atualizar produtor")
-    if salvar_cadastro:
-        try:
-            banco.salvar_produtor(
-                con, nome_produtor, telefone_produtor, fazenda_produtor,
-                rota_coleta=rota_produtor)
-        except ValueError as exc:
-            st.error(str(exc))
-        else:
-            st.success(f"Cadastro de {nome_produtor.strip()} salvo.")
-
-    produtores = banco.listar_produtores(con)
-    if produtores:
-        df_produtores = pd.DataFrame(produtores).rename(columns={
-            "nome": "Nome", "telefone": "Telefone",
-            "fazenda": "Fazenda", "rota_coleta": "Rota de coleta",
-        })
-        st.dataframe(df_produtores, hide_index=True, width="stretch")
-    else:
-        st.info("Cadastre os produtores para receber sugestões ao lançar registros.")
+PROD = carteira.buscar(ss.produtor_id)
+ANALISE = agroscore.calcular(PROD, PRECOS)
 
 
-# ---------------------------------------------------------------- Início
+def grafico_barras_h(df, campo_x, campo_y, titulo_x, dominio=None, cor=VERDE, formato=",.0f"):
+    escala = alt.Scale(domain=dominio) if dominio else alt.Undefined
+    base = alt.Chart(df).encode(
+        y=alt.Y(f"{campo_y}:N", sort=None, title=None, axis=alt.Axis(labelLimit=260, labelFontSize=12)),
+        x=alt.X(f"{campo_x}:Q", title=titulo_x, scale=escala, axis=alt.Axis(grid=True, gridOpacity=.25)),
+        tooltip=[alt.Tooltip(f"{campo_y}:N", title="Item"), alt.Tooltip(f"{campo_x}:Q", title=titulo_x, format=formato)])
+    barras = base.mark_bar(color=cor, cornerRadiusEnd=4, height=18)
+    rotulos = base.mark_text(align="left", dx=5, fontSize=12, color="#24332b").encode(
+        text=alt.Text(f"{campo_x}:Q", format=formato))
+    return (barras + rotulos).properties(height=38 * len(df) + 20)
+
+
+# ---------------------------------------------------------------- Telas
 def tela_inicio():
-    hoje = date.today()
-    mes = fazenda.resumo_mensal(con, hoje.strftime("%Y-%m"))
-    resumo = banco.resumo_produtores(con)
-    itens_mes = fechamento.calcular_mes(con, hoje.strftime("%Y-%m"))
-    dolar = dolar_hoje() or banco.ultimo_cambio(con, "USD")
+    st.markdown(visual.hero_html(FUNDO), unsafe_allow_html=True)
+    b1, b2, b3, _ = st.columns([1.3, 1.2, 1.3, 1])
+    b1.button("📊 Analisar produtor", type="primary", on_click=ir_para, args=(MODULOS[1],), width="stretch")
+    b2.button("🧮 Simular crédito", on_click=ir_para, args=(MODULOS[2],), width="stretch")
+    b3.button("💬 Ver o WhatsApp", on_click=ir_para, args=(MODULOS[6],), width="stretch")
 
-    st.markdown(visual.hero_html(NOME, FOTO_URL), unsafe_allow_html=True)
-    b1, b2, _ = st.columns([1.2, 1.2, 2])
-    b1.button("🤖 Perguntar à IA", type="primary", on_click=ir_para, args=(MODULOS[1],),
-              use_container_width=True)
-    b2.button("🥛 Lançar coleta", on_click=ir_para, args=(MODULOS[2],), use_container_width=True)
-
+    linhas = []
+    for p in carteira.todos():
+        a = agroscore.calcular(p, PRECOS)
+        ped = p.get("pedido") or {}
+        linhas.append({"Produtor": p["nome"], "UF": p["uf"], "Atividade": p["atividade"],
+                       "AgroScore": a["score"], "Faixa": a["faixa"], "Pedido (R$)": ped.get("valor", 0),
+                       "DSCR com pedido": a["indicadores"]["dscr"], "Sugestão": agroscore.sugestao(a)[0]})
+    df = pd.DataFrame(linhas)
+    baixo = (df["Faixa"].isin(["A", "B"])).mean() if len(df) else 0
     st.markdown(visual.numeros_html([
-        (str(len(resumo)), "produtores ativos"),
-        (litros(mes["litros"]), "de leite no mês"),
-        (brl(sum(i["total"] for i in itens_mes), 0), "a pagar no mês"),
-        (brl(dolar, 2) if dolar else "—", "dólar hoje"),
+        (str(len(df)), "produtores na carteira"),
+        (brl(df["Pedido (R$)"].sum()), "em crédito solicitado"),
+        (numero(df["AgroScore"].mean()) if len(df) else "—", "AgroScore médio"),
+        (pct(baixo), "da carteira em risco baixo (A/B)"),
     ]), unsafe_allow_html=True)
 
-    quedas = producao.alertas_queda(con)
-    if quedas:
-        st.warning("📉 **Atenção:** " + ", ".join(
-            f"{a['produtor']} (−{numero(a['queda_pct'], 0)}%)" for a in quedas[:3])
-            + (" entregou" if len(quedas) == 1 else " entregaram")
-            + " bem menos leite que a média da semana.")
+    alertas = df[df["DSCR com pedido"] < financas.DSCR_ALVO]
+    if len(alertas):
+        st.warning("⚠️ **Atenção:** " + ", ".join(alertas["Produtor"]) +
+                   f" ficam abaixo da cobertura de {vezes(financas.DSCR_ALVO)} com o crédito pedido.")
 
-    st.markdown("### Módulos")
+    st.markdown("### Carteira em análise")
+    st.dataframe(df.style.format({"Pedido (R$)": lambda v: brl(v), "DSCR com pedido": lambda v: vezes(v)}),
+                 hide_index=True, width="stretch")
+
+    st.markdown("### O que a plataforma faz")
     cartoes = [
-        ("🤖", "Assistente IA", "Tire dúvidas sobre lavoura, pecuária, custos, crédito e importação.", MODULOS[1]),
-        ("🥛", "Leite e produtores", "Coletas por frase, qualidade, pagamento, fechamento do mês e PDFs.", MODULOS[2]),
-        ("🚜", "Fazenda e custos", "Custo por litro, alertas de produção e histórico de lançamentos.", MODULOS[3]),
-        ("🌎", "Mercado e importação", "Dólar do dia, importar ou comprar local e dólar de empate.", MODULOS[4]),
+        ("📊", "Análise de crédito", "AgroScore, fluxo de caixa, endividamento, estresse e dossiê em PDF.", MODULOS[1]),
+        ("🧮", "Simulador", "Price ou SAC, carência e se a parcela cabe no caixa da fazenda.", MODULOS[2]),
+        ("🚜", "Expansão", "Vale a pena comprar vacas, trator ou pivô? VPL, TIR e payback.", MODULOS[3]),
+        ("📈", "Mercado", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", MODULOS[4]),
+        ("🤖", "Assistente IA", "Pergunte em português: 'essa fazenda suporta R$ 2 milhões?'", MODULOS[5]),
+        ("💬", "WhatsApp", "O produtor consulta, simula e lança despesas pelo celular.", MODULOS[6]),
     ]
     cols = st.columns(2)
-    for i, (icone, titulo, texto, destino) in enumerate(cartoes):
+    for i, (ic, tit, txt, dest) in enumerate(cartoes):
         with cols[i % 2]:
             with st.container(border=True):
-                st.markdown(visual.cartao_html(icone, titulo, texto), unsafe_allow_html=True)
-                st.button("Abrir →", key=f"abrir-{i}", on_click=ir_para, args=(destino,))
+                st.markdown(visual.cartao_html(ic, tit, txt), unsafe_allow_html=True)
+                st.button("Abrir →", key=f"abrir-{i}", on_click=ir_para, args=(dest,))
+    st.markdown(visual.aviso_html(AVISO_DECISAO), unsafe_allow_html=True)
+
+
+def tela_analise():
+    p, a = PROD, ANALISE
+    ind, ped_info, ped = a["indicadores"], a["pedido"], PROD.get("pedido") or {}
+    st.markdown(f"**{p['nome']}** · {p['municipio']}/{p['uf']} · {p['atividade']} · "
+                f"{numero(p['area_ha'])} ha" + (f" · {numero(p['rebanho'])} cabeças" if p.get("rebanho") else ""))
+    if ped.get("valor"):
+        st.caption(f"Pedido: {brl(ped['valor'])} — {ped.get('finalidade', '')} · {ped['prazo_meses']} meses · "
+                   f"{pct(ped['taxa_aa'], 1)} a.a. · carência {ped.get('carencia_meses', 0)} meses · {ped.get('sistema')}")
+
+    abas = st.tabs(["🧾 Parecer", "💵 Fluxo de caixa", "🏦 Endividamento", "🌦️ Riscos e cenários", "📄 Dossiê PDF"])
+    with abas[0]:
+        c1, c2 = st.columns([1, 2.2])
+        with c1:
+            st.markdown(visual.score_html(a["score"], a["faixa"], a["faixa_nome"]), unsafe_allow_html=True)
+            rot, txt = agroscore.sugestao(a)
+            st.markdown(f"**Sugestão da IA:** {rot}")
+            st.caption(txt)
+        with c2:
+            dfp = pd.DataFrame({"Pilar": list(a["pilares"]), "Pontos": list(a["pilares"].values())})
+            st.altair_chart(grafico_barras_h(dfp, "Pontos", "Pilar", "Pontos (0 a 100)", [0, 100]),
+                            width="stretch")
+        st.markdown(visual.numeros_html([
+            (brl(ind["receita"]), "receita anual estimada"),
+            (brl(ind["geracao_caixa"]), f"geração de caixa (margem {pct(ind['margem'])})"),
+            (vezes(ind["dscr"]), f"cobertura da dívida com o pedido (alvo {vezes(financas.DSCR_ALVO)})"),
+            (brl(ped_info.get("capacidade", {}).get("credito_max", 0)), "capacidade de crédito estimada"),
+        ]), unsafe_allow_html=True)
+        f1, f2 = st.columns(2)
+        with f1:
+            st.markdown("**✅ Pontos fortes**")
+            for m in a["pontos_fortes"]:
+                st.markdown(f"- {m}")
+        with f2:
+            st.markdown("**⚠️ Pontos de atenção**")
+            for m in a["pontos_de_atencao"] or ["Nenhum ponto crítico encontrado."]:
+                st.markdown(f"- {m}")
+        st.markdown(visual.aviso_html(AVISO_DECISAO + " O AgroScore é experimental e não usa dados pessoais sensíveis."),
+                    unsafe_allow_html=True)
+
+    with abas[1]:
+        incluir = st.toggle("Incluir a parcela do crédito pedido", value=True)
+        fc = financas.fluxo_caixa(p, PRECOS, incluir_pedido=incluir)
+        fc["tipo"] = fc["resultado"].apply(lambda v: "Sobra no mês" if v >= 0 else "Falta no mês")
+        barras = alt.Chart(fc).mark_bar(cornerRadiusEnd=4).encode(
+            x=alt.X("mes:N", sort=None, title=None),
+            y=alt.Y("resultado:Q", title="R$", axis=alt.Axis(format="~s", gridOpacity=.25)),
+            color=alt.Color("tipo:N", scale=alt.Scale(domain=["Sobra no mês", "Falta no mês"], range=[VERDE, VERMELHO]),
+                            legend=alt.Legend(title=None, orient="top")),
+            tooltip=[alt.Tooltip("mes:N", title="Mês"), alt.Tooltip("entradas:Q", title="Entradas", format=",.0f"),
+                     alt.Tooltip("custos:Q", title="Custos", format=",.0f"),
+                     alt.Tooltip("parcelas_atuais:Q", title="Parcelas atuais", format=",.0f"),
+                     alt.Tooltip("parcela_nova:Q", title="Parcela nova", format=",.0f"),
+                     alt.Tooltip("saldo:Q", title="Saldo acumulado", format=",.0f")])
+        linha = alt.Chart(fc).mark_line(color=AZUL, strokeWidth=2, point=alt.OverlayMarkDef(size=50, color=AZUL)).encode(
+            x=alt.X("mes:N", sort=None), y="saldo:Q",
+            tooltip=[alt.Tooltip("mes:N", title="Mês"), alt.Tooltip("saldo:Q", title="Saldo acumulado", format=",.0f")])
+        st.altair_chart((barras + linha).properties(height=320), width="stretch")
+        st.caption("Barras: resultado de cada mês. Linha azul: saldo acumulado do caixa, partindo de "
+                   f"{brl(p.get('caixa_inicial', 0))}.")
+        neg = fc[fc["saldo"] < 0]
+        if len(neg):
+            st.error(f"O caixa fica negativo em {', '.join(neg['mes'])}: vale ajustar a carência ou o calendário das parcelas.")
+        else:
+            st.success("O caixa fica positivo em todos os meses dos próximos 12.")
+        tab = fc[["mes", "entradas", "custos", "parcelas_atuais", "parcela_nova", "resultado", "saldo"]].copy()
+        tab.columns = ["Mês", "Entradas", "Custos", "Parcelas atuais", "Parcela nova", "Resultado", "Saldo"]
+        st.dataframe(tab.style.format({c: lambda v: brl(v) for c in tab.columns[1:]}), hide_index=True,
+                     width="stretch")
+
+    with abas[2]:
+        st.markdown(visual.numeros_html([
+            (brl(ind["divida_total"]), "dívida total atual"),
+            (brl(ind["patrimonio"]), "patrimônio declarado"),
+            (pct(ind["ltv"]), "dívida sobre patrimônio (LTV)"),
+            (numero(ind["anos_para_quitar"], 1) + " anos" if ind["anos_para_quitar"] != float("inf") else "—",
+             "para quitar com o caixa atual"),
+        ]), unsafe_allow_html=True)
+        dv = pd.DataFrame([{"Credor": d["credor"], "Tipo": d["tipo"], "Saldo": d["saldo"],
+                            "Juros a.a.": d["taxa_aa"], "Parcela por ano": d["parcela_anual"],
+                            "Pagamento": "Mensal" if d.get("periodicidade") != "anual"
+                            else f"Anual (mês {d.get('mes_vencimento')})"} for d in p.get("dividas", [])])
+        if len(dv):
+            st.dataframe(dv.style.format({"Saldo": lambda v: brl(v), "Parcela por ano": lambda v: brl(v),
+                                          "Juros a.a.": lambda v: pct(v, 1)}), hide_index=True, width="stretch")
+        pg = p.get("pagamentos", {})
+        st.markdown(f"**Histórico de pagamentos (12 meses):** {pg.get('atrasos_12m', 0)} atraso(s), "
+                    f"maior atraso de {pg.get('maior_atraso_dias', 0)} dias"
+                    + (" · ⚠️ restrição ativa" if pg.get("restricao") else " · sem restrição"))
+        pat = pd.DataFrame({"Bem": ["Terra", "Máquinas", "Rebanho", "Outros"],
+                            "Valor": [p["patrimonio"].get(k, 0) for k in ("terra", "maquinas", "rebanho", "outros")]})
+        st.altair_chart(grafico_barras_h(pat, "Valor", "Bem", "Patrimônio (R$)", cor=AZUL), width="stretch")
+
+    with abas[3]:
+        cen = riscos.cenarios(p, PRECOS)
+        cen["Situação"] = cen["paga_dividas"].map({True: "Paga as parcelas", False: "Não paga tudo"})
+        graf = alt.Chart(cen).mark_bar(cornerRadiusEnd=4, height=20).encode(
+            y=alt.Y("cenario:N", sort=None, title=None, axis=alt.Axis(labelLimit=320)),
+            x=alt.X("dscr:Q", title="Cobertura da dívida (DSCR)", axis=alt.Axis(gridOpacity=.25)),
+            color=alt.Color("Situação:N", scale=alt.Scale(domain=["Paga as parcelas", "Não paga tudo"],
+                                                          range=[VERDE, VERMELHO]), legend=alt.Legend(orient="top", title=None)),
+            tooltip=[alt.Tooltip("cenario:N", title="Cenário"), alt.Tooltip("dscr:Q", title="DSCR", format=".2f"),
+                     alt.Tooltip("geracao_caixa:Q", title="Geração de caixa", format=",.0f"),
+                     alt.Tooltip("sobra_mensal:Q", title="Sobra por mês", format=",.0f")])
+        regra = alt.Chart(pd.DataFrame({"x": [financas.DSCR_ALVO]})).mark_rule(color=DOURADO, strokeDash=[5, 4],
+                                                                               strokeWidth=2).encode(x="x:Q")
+        st.altair_chart((graf + regra).properties(height=260), width="stretch")
+        st.caption(f"Linha dourada: cobertura alvo de {vezes(financas.DSCR_ALVO)}. Abaixo de 1,00x o caixa não paga todas as parcelas.")
+        eq = riscos.preco_de_equilibrio(p, PRECOS)
+        st.info(f"🎯 Com o crédito pedido, o caixa aguenta uma queda de até **{pct(max(-eq, 0))}** nos preços antes de faltar "
+                "dinheiro para as parcelas." if eq < 0 else "🎯 Mesmo com os preços atuais, o caixa já não cobre as parcelas.")
+
+        st.markdown("#### 🧬 Gêmeo digital financeiro")
+        st.caption("Mexa nos controles e veja, na hora, o que acontece com o caixa da fazenda.")
+        g1, g2, g3 = st.columns(3)
+        vp = g1.slider("Preço dos produtos", -40, 30, 0, 5, format="%d%%")
+        vv = g2.slider("Produção (clima, sanidade)", -50, 30, 0, 5, format="%d%%")
+        vc = g3.slider("Custos de produção", -20, 40, 0, 5, format="%d%%")
+        g = riscos.gemeo_digital(p, PRECOS, vp / 100, vv / 100, vc / 100)
+        st.markdown(visual.numeros_html([
+            (brl(g["receita"]), "receita anual"),
+            (brl(g["geracao_caixa"]), "geração de caixa"),
+            (vezes(g["dscr"]), "cobertura da dívida"),
+            (brl(g["resultado_mensal"]), "sobra (ou falta) por mês"),
+        ]), unsafe_allow_html=True)
+
+    with abas[4]:
+        st.markdown("Monte o dossiê para o comitê. A IA sugere; **quem decide é você**.")
+        parecer = st.text_area("Parecer do analista", placeholder="Ex.: Produtor com bom histórico; sugerimos carência de 6 meses...")
+        c1, c2 = st.columns(2)
+        decisao = c1.selectbox("Decisão do comitê", ["(pendente)", "Aprovado", "Aprovado com ajustes", "Recusado",
+                                                     "Reavaliar com mais documentos"])
+        analista = c2.text_input("Analista responsável")
+        pdf = dossie.gerar_dossie(p, PRECOS, a, parecer, "" if decisao == "(pendente)" else decisao, analista)
+        st.download_button("⬇️ Baixar dossiê em PDF", pdf, file_name=f"dossie_{p['id']}.pdf",
+                           mime="application/pdf", type="primary")
+
+
+def tela_simulador():
+    ped = PROD.get("pedido") or {}
+    c1, c2, c3 = st.columns(3)
+    valor = c1.number_input("Valor do financiamento (R$)", 1_000.0, 100_000_000.0,
+                            float(ped.get("valor") or 500_000), 10_000.0, format="%.0f")
+    taxa = c2.number_input("Juros ao ano (%)", 0.0, 60.0, float(ped.get("taxa_aa", 0.10)) * 100, 0.5) / 100
+    prazo = c3.select_slider("Prazo (meses)", [12, 24, 36, 48, 60, 72, 84, 96, 120, 144, 180],
+                             value=ped.get("prazo_meses", 60) if ped.get("prazo_meses") in
+                             [12, 24, 36, 48, 60, 72, 84, 96, 120, 144, 180] else 60)
+    c4, c5 = st.columns(2)
+    carencia = c4.slider("Carência (meses, pagando só juros)", 0, min(36, prazo - 6), min(ped.get("carencia_meses", 0), prazo - 6))
+    sistema = c5.radio("Sistema", ["Price", "SAC"], horizontal=True,
+                       index=1 if ped.get("sistema") == "SAC" else 0,
+                       help="Price: parcelas iguais. SAC: parcelas começam maiores e vão diminuindo.")
+    tab = simulador.simular(valor, taxa, prazo, carencia, sistema)
+    r = simulador.resumo(tab, carencia)
+    st.markdown(visual.numeros_html([
+        (brl(r["primeira_parcela"], 2), "primeira parcela" + (" (depois da carência)" if carencia else "")),
+        (brl(r["total_pago"]), "total pago"),
+        (brl(r["total_juros"]), "total de juros"),
+        (brl(r["parcela_carencia"], 2) if carencia else "—", "parcela na carência (só juros)"),
+    ]), unsafe_allow_html=True)
+
+    anual = simulador.parcela_anual_tipica(tab, carencia)
+    ind = financas.indicadores(PROD, PRECOS, parcela_extra_anual=anual)
+    if ind["dscr"] >= financas.DSCR_ALVO:
+        st.success(f"✅ Para **{PROD['nome']}**, a parcela cabe no caixa: cobertura de {vezes(ind['dscr'])}.")
+    elif ind["dscr"] >= 1:
+        st.warning(f"⚠️ Para **{PROD['nome']}**, a parcela aperta o caixa: cobertura de {vezes(ind['dscr'])} "
+                   f"(alvo {vezes(financas.DSCR_ALVO)}). Tente prazo maior ou carência.")
+    else:
+        st.error(f"❌ Para **{PROD['nome']}**, o caixa não cobre as parcelas: cobertura de {vezes(ind['dscr'])}.")
+
+    t2 = tab.melt(id_vars="mes", value_vars=["juros", "amortizacao"], var_name="parte", value_name="valor")
+    t2["parte"] = t2["parte"].map({"juros": "Juros", "amortizacao": "Amortização"})
+    graf = alt.Chart(t2).mark_area(opacity=.85).encode(
+        x=alt.X("mes:Q", title="Mês do contrato"), y=alt.Y("valor:Q", stack=True, title="Parcela (R$)", axis=alt.Axis(format="~s")),
+        color=alt.Color("parte:N", scale=alt.Scale(domain=["Amortização", "Juros"], range=[VERDE, DOURADO]),
+                        legend=alt.Legend(orient="top", title=None)),
+        tooltip=[alt.Tooltip("mes:Q", title="Mês"), alt.Tooltip("parte:N", title="Parte"),
+                 alt.Tooltip("valor:Q", title="R$", format=",.2f")])
+    st.altair_chart(graf.properties(height=260), width="stretch")
+    st.caption("Estimativa sem tarifas, IOF, seguros ou TAC. Taxa anual convertida em taxa mensal equivalente.")
+    with st.expander("Ver a tabela mês a mês"):
+        t = tab.copy()
+        t.columns = ["Mês", "Parcela", "Juros", "Amortização", "Saldo devedor"]
+        st.dataframe(t.style.format({c: lambda v: brl(v, 2) for c in t.columns[1:]}), hide_index=True,
+                     width="stretch")
+
+
+def tela_expansao():
+    st.caption(f"Simulando para **{PROD['nome']}**. Escolha um projeto-modelo e ajuste os números.")
+    modelo = st.selectbox("Projeto", list(expansao.PROJETOS_MODELO) + ["Outro (preencher)"])
+    base = expansao.PROJETOS_MODELO.get(modelo, {"investimento": 300_000, "receita_adicional": 150_000,
+                                                 "custo_adicional": 80_000, "vida_anos": 10})
+    c1, c2, c3, c4 = st.columns(4)
+    inv = c1.number_input("Investimento (R$)", 0.0, 1e9, float(base["investimento"]), 10_000.0, format="%.0f", key=f"inv{modelo}")
+    rec = c2.number_input("Receita a mais por ano", -1e9, 1e9, float(base["receita_adicional"]), 10_000.0, format="%.0f", key=f"rec{modelo}")
+    cus = c3.number_input("Custo a mais por ano", -1e9, 1e9, float(base["custo_adicional"]), 10_000.0, format="%.0f",
+                          key=f"cus{modelo}", help="Negativo quando o projeto economiza (ex.: deixar de alugar trator).")
+    vida = c4.number_input("Vida útil (anos)", 1, 40, int(base["vida_anos"]), key=f"vida{modelo}")
+    d1, d2, d3, d4 = st.columns(4)
+    tma = d1.number_input("Taxa mínima de retorno (% a.a.)", 0.0, 40.0, 12.0, 0.5) / 100
+    pct_fin = d2.slider("Parte financiada", 0, 100, 80, 5, format="%d%%") / 100
+    taxa = d3.number_input("Juros do crédito (% a.a.)", 0.0, 40.0, 10.0, 0.5) / 100
+    prazo = d4.selectbox("Prazo (meses)", [36, 48, 60, 72, 84, 96, 120], index=2)
+
+    av = expansao.avaliar(inv, rec, cus, int(vida), tma)
+    imp = expansao.impacto_no_credito(PROD, PRECOS, inv, av["ganho_anual"], pct_fin, taxa, prazo)
+    st.markdown(visual.numeros_html([
+        (brl(av["vpl"]), "VPL (valor criado hoje)"),
+        (pct(av["tir"], 1) if av["tir"] is not None else "—", "TIR (retorno ao ano)"),
+        (numero(av["payback"], 1) + " anos" if av["payback"] is not None else "não se paga", "payback"),
+        (f"{vezes(imp['dscr_antes'])} → {vezes(imp['dscr_depois'])}", "cobertura da dívida antes → depois"),
+    ]), unsafe_allow_html=True)
+    if av["vpl"] > 0 and imp["dscr_depois"] >= financas.DSCR_ALVO:
+        st.success("✅ O projeto cria valor e o caixa suporta o financiamento.")
+    elif av["vpl"] > 0:
+        st.warning("⚠️ O projeto cria valor, mas o financiamento aperta o caixa: avalie mais entrada própria, prazo ou carência.")
+    else:
+        st.error("❌ Com esses números o projeto não paga a taxa mínima de retorno.")
+    fl = pd.DataFrame({"Ano": list(range(len(av["fluxos"]))), "Fluxo": av["fluxos"]})
+    fl["Acumulado"] = fl["Fluxo"].cumsum()
+    graf = alt.Chart(fl).mark_line(color=VERDE, strokeWidth=2.5, point=alt.OverlayMarkDef(size=55, color=VERDE)).encode(
+        x=alt.X("Ano:O"), y=alt.Y("Acumulado:Q", title="Fluxo acumulado (R$)", axis=alt.Axis(format="~s", gridOpacity=.25)),
+        tooltip=[alt.Tooltip("Ano:O"), alt.Tooltip("Acumulado:Q", format=",.0f")])
+    zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(color="#9aa7a0").encode(y="y:Q")
+    st.altair_chart((zero + graf).properties(height=240), width="stretch")
+    st.caption(f"Entrada própria: {brl(imp['entrada_propria'])} · financiado: {brl(imp['valor_financiado'])} · "
+               f"parcelas no ano mais pesado: {brl(imp['parcela_anual'])}.")
+
+
+def tela_mercado():
+    dolar, selic = dolar_selic()
+    ref = mercado.REFERENCIAS
+    st.markdown(visual.numeros_html(
+        [(f"R$ {numero(PRECOS[k], 2)}", f"{v['nome']} ({v['unidade'].replace('R$/', 'por ')})") for k, v in ref.items()]
+        + [(f"R$ {numero(dolar, 2)}" if dolar else "—", "dólar hoje (Banco Central)"),
+           (f"{numero(selic, 2)}%" if selic else "—", "Selic meta ao ano (Banco Central)")]), unsafe_allow_html=True)
+    st.caption("Leite, soja, milho e boi: " + " · ".join(f"{v['nome']}: {v['fonte']}, {v['data']}" for v in ref.values())
+               + ". Dólar e Selic: API pública do Banco Central, atualizados ao abrir.")
+
+    with st.expander("✏️ Corrigir preços de referência (vale para toda a análise)"):
+        cols = st.columns(4)
+        novos = {}
+        for c, (k, v) in zip(cols, ref.items()):
+            novos[k] = c.number_input(v["nome"], 0.0, 100_000.0, float(PRECOS[k]), 0.01 if k == "leite" else 1.0, key=f"preco-{k}")
+        a1, a2 = st.columns(2)
+        if a1.button("Aplicar preços", type="primary"):
+            ss.ajustes_preco = {k: v for k, v in novos.items() if abs(v - ref[k]["preco"]) > 1e-9}
+            st.rerun()
+        if a2.button("Voltar às referências"):
+            ss.ajustes_preco = {}
+            st.rerun()
+
+    st.markdown("### 📉 Se o preço do principal produto cair, quem sofre na carteira?")
+    queda = st.slider("Queda de preço", 0, 40, 15, 5, format="%d%%") / 100
+    linhas = []
+    for p in carteira.todos():
+        pedido = financas.analisar_pedido(p, PRECOS)
+        extra = pedido.get("parcela_anual", 0)
+        antes = financas.indicadores(p, PRECOS, parcela_extra_anual=extra)["dscr"]
+        depois = financas.indicadores(p, PRECOS, choque_preco=-queda, parcela_extra_anual=extra)["dscr"]
+        linhas.append({"Produtor": p["nome"], "DSCR hoje": antes, "DSCR com a queda": depois,
+                       "Situação": "OK" if depois >= financas.DSCR_ALVO else ("Apertado" if depois >= 1 else "Não paga")})
+    df = pd.DataFrame(linhas)
+    st.dataframe(df.style.format({"DSCR hoje": vezes, "DSCR com a queda": vezes}), hide_index=True, width="stretch")
+
+    hist = historico_dolar()
+    if hist:
+        dh = pd.DataFrame(hist, columns=["Data", "Dólar"])
+        dh["Data"] = pd.to_datetime(dh["Data"], format="%d/%m/%Y")
+        st.markdown("### 💵 Dólar nos últimos 4 meses")
+        g = alt.Chart(dh).mark_line(color=AZUL, strokeWidth=2).encode(
+            x=alt.X("Data:T", title=None), y=alt.Y("Dólar:Q", scale=alt.Scale(zero=False), title="R$"),
+            tooltip=[alt.Tooltip("Data:T", format="%d/%m/%Y"), alt.Tooltip("Dólar:Q", format=".4f")])
+        st.altair_chart(g.properties(height=220), width="stretch")
+
+
+def tela_assistente():
+    chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
+    st.caption(f"Conversando sobre **{PROD['nome']}**. "
+               + ("IA ligada." if chave else "Modo sem IA: respostas automáticas para as perguntas principais."))
+    if "chat" not in ss or ss.get("chat_produtor") != PROD["id"]:
+        ss.chat = [{"role": "assistant", "content":
+                    f"Olá! Sou a **AgroCredit AI**. Estou com os números da **{PROD['nome']}**. "
+                    "Pergunte, por exemplo, se a fazenda suporta o financiamento, o que acontece se o preço cair "
+                    "ou como está o endividamento."}]
+        ss.chat_produtor = PROD["id"]
+    sugestoes = ["Essa fazenda suporta o financiamento?", "E se o preço cair 15%?", "Qual o AgroScore e por quê?",
+                 "Como está o endividamento?"]
+    cols = st.columns(len(sugestoes))
+    escolhida = None
+    for c, s in zip(cols, sugestoes):
+        if c.button(s, width="stretch"):
+            escolhida = s
+    for m in ss.chat:
+        with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else "🧑‍💼"):
+            st.markdown(m["content"])
+    pergunta = st.chat_input("Pergunte sobre crédito, caixa, riscos ou mercado...") or escolhida
+    if st.button("🧹 Nova conversa"):
+        ss.pop("chat", None)
+        st.rerun()
+    if not pergunta:
+        return
+    ss.chat.append({"role": "user", "content": pergunta})
+    with st.chat_message("user", avatar="🧑‍💼"):
+        st.markdown(pergunta)
+    with st.chat_message("assistant", avatar="🌾"):
+        perguntas = sum(1 for m in ss.chat if m["role"] == "user")
+        if chave and perguntas <= assistente.LIMITE_PERGUNTAS:
+            try:
+                ctx = assistente.montar_contexto(PROD, PRECOS, ANALISE)
+                resposta = st.write_stream(assistente.responder_ia(ss.chat, ctx, chave))
+            except Exception:
+                resposta = assistente.responder_offline(pergunta, PROD, PRECOS, ANALISE)
+                st.markdown(resposta)
+        else:
+            resposta = assistente.responder_offline(pergunta, PROD, PRECOS, ANALISE)
+            st.markdown(resposta)
+    ss.chat.append({"role": "assistant", "content": resposta})
+
+
+def tela_whatsapp():
+    esq, dir_ = st.columns([1.15, 1])
+    with esq:
+        st.markdown(f"**Simulador da conversa** — você está no celular de **{PROD['nome']}**.")
+        if "wa" not in ss or ss.get("wa_produtor") != PROD["id"]:
+            ss.wa = {"sessao": whatsapp.nova_sessao(PROD["id"]),
+                     "msgs": [("bot", f"Olá, {PROD['nome']}! " + whatsapp.MENU)]}
+            ss.wa_produtor = PROD["id"]
+        caixa = st.container(height=460, border=True)
+        with caixa:
+            for quem, texto in ss.wa["msgs"]:
+                with st.chat_message("user" if quem == "eu" else "assistant", avatar="🧑‍🌾" if quem == "eu" else "🌾"):
+                    st.markdown(texto.replace("\n", "  \n"))
+        rapidas = ["score", "quanto posso financiar?", "simular 300 mil 5 anos 10%", "gastei 15 mil com ração", "mercado"]
+        cols = st.columns(len(rapidas))
+        clicada = None
+        for c, r in zip(cols, rapidas):
+            if c.button(r, key=f"wa-{r}", width="stretch"):
+                clicada = r
+        msg = st.chat_input("Mensagem do produtor no WhatsApp...", key="wa-input") or clicada
+        if msg:
+            ss.wa["msgs"].append(("eu", msg))
+            ss.wa["msgs"].append(("bot", whatsapp.responder(msg, ss.wa["sessao"], PROD, PRECOS)))
+            st.rerun()
+        if ss.wa["sessao"]["lancamentos"]:
+            st.caption("Despesas registradas pelo WhatsApp: " + ", ".join(
+                f"{brl(x['valor'])} ({x['categoria']})" for x in ss.wa["sessao"]["lancamentos"]))
+    with dir_:
+        st.markdown("#### Como colocar no WhatsApp de verdade")
+        st.markdown(
+            "1. Criar um app em **Meta for Developers** e adicionar o produto **WhatsApp** (API oficial da Meta).\n"
+            "2. Pegar o **token**, o **Phone number ID** e o **App secret**.\n"
+            "3. Hospedar o servidor `whatsapp_bot/servidor.py` (ex.: Render ou Railway) com essas chaves como variáveis.\n"
+            "4. No painel da Meta, apontar o **webhook** para `https://SEU-SERVIDOR/webhook` com o seu verify token.\n"
+            "5. Cadastrar quais telefones são de quais produtores (`AGROCREDIT_TELEFONES`).")
+        st.markdown(visual.aviso_html(
+            "A Meta cobra pelas mensagens conforme o tipo e o país; confira a tabela vigente no site da Meta. "
+            "Peça autorização do produtor antes de enviar mensagens (opt-in) e trate os dados pela LGPD."),
+            unsafe_allow_html=True)
+        st.caption("Guia completo: arquivo WHATSAPP.md do projeto.")
+
+
+def tela_carteira():
+    st.markdown("Cadastre um produtor para analisar. Só com **autorização do produtor** (LGPD).")
+    with st.form("cadastro", clear_on_submit=False):
+        c1, c2, c3 = st.columns([2, 1, .6])
+        nome = c1.text_input("Nome da fazenda / produtor *")
+        municipio = c2.text_input("Município")
+        uf = c3.text_input("UF", max_chars=2)
+        c4, c5, c6 = st.columns(3)
+        atividade = c4.selectbox("Atividade", ATIVIDADES)
+        area = c5.number_input("Área (ha)", 0.0, 1e6, 100.0)
+        rebanho = c6.number_input("Rebanho (cabeças)", 0, 1_000_000, 0)
+        st.markdown("**Produção anual** (preencha só o que a fazenda produz)")
+        p1, p2, p3, p4 = st.columns(4)
+        vols = {"leite": p1.number_input("Leite (litros/ano)", 0.0, 1e9, 0.0, 10_000.0),
+                "soja": p2.number_input("Soja (sacas/ano)", 0.0, 1e8, 0.0, 100.0),
+                "milho": p3.number_input("Milho (sacas/ano)", 0.0, 1e8, 0.0, 100.0),
+                "boi": p4.number_input("Boi (arrobas/ano)", 0.0, 1e8, 0.0, 100.0)}
+        cresc = st.slider("Produção em relação a 2 anos atrás", -40, 60, 0, 5, format="%d%%")
+        st.markdown("**Custos e dívidas por ano**")
+        k1, k2, k3, k4 = st.columns(4)
+        insumos = k1.number_input("Insumos (R$/ano)", 0.0, 1e9, 0.0, 10_000.0)
+        fixo = k2.number_input("Custos fixos (R$/ano)", 0.0, 1e9, 0.0, 10_000.0)
+        retirada = k3.number_input("Retirada da família (R$/ano)", 0.0, 1e8, 0.0, 5_000.0)
+        caixa = k4.number_input("Caixa hoje (R$)", -1e8, 1e9, 0.0, 5_000.0)
+        d1, d2, d3 = st.columns(3)
+        saldo = d1.number_input("Dívidas: saldo total (R$)", 0.0, 1e9, 0.0, 10_000.0)
+        parcela = d2.number_input("Dívidas: parcelas por ano (R$)", 0.0, 1e9, 0.0, 5_000.0)
+        patrimonio = d3.number_input("Patrimônio total (R$)", 0.0, 1e10, 0.0, 50_000.0)
+        h1, h2, h3, h4, h5 = st.columns(5)
+        atrasos = h1.number_input("Atrasos em 12 meses", 0, 24, 0)
+        dias = h2.number_input("Maior atraso (dias)", 0, 365, 0)
+        restricao = h3.checkbox("Restrição ativa")
+        seguro = h4.checkbox("Seguro rural")
+        irrig = h5.checkbox("Irrigação")
+        clima = st.select_slider("Risco climático da região", ["baixo", "medio", "alto"], value="medio")
+        st.markdown("**Pedido de crédito**")
+        q1, q2, q3, q4 = st.columns(4)
+        valor = q1.number_input("Valor (R$)", 0.0, 1e9, 200_000.0, 10_000.0)
+        prazo = q2.number_input("Prazo (meses)", 6, 240, 60)
+        taxa = q3.number_input("Juros (% a.a.)", 0.0, 60.0, 10.0, 0.5)
+        carencia = q4.number_input("Carência (meses)", 0, 36, 0)
+        finalidade = st.text_input("Finalidade do crédito")
+        consent = st.checkbox("O produtor autorizou o uso destes dados para análise de crédito (LGPD) *")
+        enviar = st.form_submit_button("Salvar e analisar", type="primary")
+    if enviar:
+        producao = [{"produto": k, "volume_anual": v, "historico": [v / (1 + cresc / 100), None, v]}
+                    for k, v in vols.items() if v > 0]
+        for item in producao:
+            item["historico"] = [item["historico"][0], (item["historico"][0] + item["volume_anual"]) / 2, item["volume_anual"]]
+        novo = novo_produtor(
+            nome=nome, municipio=municipio, uf=uf.upper(), atividade=atividade, area_ha=area, rebanho=rebanho,
+            producao=producao, custos={"insumos_anual": insumos, "fixo_anual": fixo, "retirada_anual": retirada},
+            dividas=[{"credor": "Dívidas atuais (informadas)", "tipo": "Diversas", "saldo": saldo, "taxa_aa": 0.0,
+                      "parcela_anual": parcela, "periodicidade": "mensal", "mes_vencimento": None}] if saldo or parcela else [],
+            patrimonio={"terra": patrimonio, "maquinas": 0, "rebanho": 0, "outros": 0},
+            pagamentos={"atrasos_12m": atrasos, "maior_atraso_dias": dias, "restricao": restricao},
+            protecao={"seguro_rural": seguro, "irrigacao": irrig, "risco_climatico": clima}, caixa_inicial=caixa,
+            pedido={"valor": valor, "finalidade": finalidade, "prazo_meses": int(prazo), "taxa_aa": taxa / 100,
+                    "carencia_meses": int(min(carencia, prazo - 1)), "sistema": "Price"},
+            documento="(não informado)", consentimento_lgpd=consent)
+        try:
+            if not producao:
+                raise ValueError("Informe pelo menos um produto com volume anual.")
+            salvo = carteira.adicionar(novo)
+            ss._ir_produtor_id = salvo["id"]
+            ss._ir_modulo = MODULOS[1]
+            st.rerun()
+        except ValueError as e:
+            st.error(str(e))
+
+    st.markdown("### Produtores cadastrados")
+    if not carteira.cadastrados:
+        st.caption("Nenhum ainda. Os da demonstração aparecem na tela Início.")
+    for p in carteira.cadastrados:
+        c1, c2 = st.columns([4, 1])
+        c1.markdown(f"**{p['nome']}** · {p.get('municipio', '')}/{p.get('uf', '')} · {p['atividade']}")
+        if c2.button("Remover", key=f"rm-{p['id']}"):
+            carteira.remover(p["id"])
+            st.rerun()
 
 
 # ---------------------------------------------------------------- Navegação
-SUBTELAS = {
-    MODULOS[0]: [("", tela_inicio)],
-    MODULOS[1]: [("", tela_assistente)],
-    MODULOS[2]: [("💬 Lançar", tela_lancar), ("💰 Pagamento", tela_pagamento),
-                 ("📅 Fechamento", tela_fechamento), ("🧑‍🌾 Produtores", tela_produtores)],
-    MODULOS[3]: [("🚜 Custos e alertas", tela_fazenda), ("🗂️ Histórico", tela_historico)],
-    MODULOS[4]: [("🌎 Importar ou comprar local", tela_importacao), ("💵 Câmbio", tela_cambio)],
-}
+TELAS = {MODULOS[0]: tela_inicio, MODULOS[1]: tela_analise, MODULOS[2]: tela_simulador, MODULOS[3]: tela_expansao,
+         MODULOS[4]: tela_mercado, MODULOS[5]: tela_assistente, MODULOS[6]: tela_whatsapp, MODULOS[7]: tela_carteira}
 
-modulo = st.session_state.modulo
-if modulo != MODULOS[0]:
-    st.markdown(visual.titulo_modulo_html(modulo), unsafe_allow_html=True)
-telas = SUBTELAS[modulo]
-if len(telas) == 1:
-    telas[0][1]()
-else:
-    for aba, (_, funcao) in zip(st.tabs([nome for nome, _ in telas]), telas):
-        with aba:
-            funcao()
+if ss.modulo != MODULOS[0]:
+    st.markdown(visual.titulo_html(ss.modulo), unsafe_allow_html=True)
+TELAS[ss.modulo]()
