@@ -122,7 +122,7 @@ def tela_assistente():
         st.rerun()
 
     for m in st.session_state.chat:
-        with st.chat_message(m["role"], avatar="🥛" if m["role"] == "assistant" else "🧑‍🌾"):
+        with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else "🧑‍🌾"):
             st.markdown(m["content"])
 
     sugestoes = ["Importar leite em pó compensa hoje?", "Como fazer calagem do solo?",
@@ -141,7 +141,7 @@ def tela_assistente():
         st.session_state.chat.append({"role": "user", "content": pergunta})
         with st.chat_message("user", avatar="🧑‍🌾"):
             st.markdown(pergunta)
-        with st.chat_message("assistant", avatar="🥛"):
+        with st.chat_message("assistant", avatar="🌾"):
             if chave:
                 try:
                     contexto = assistente.montar_contexto(con, dolar_chat)
@@ -581,7 +581,8 @@ def tela_inicio():
     if quedas:
         st.warning("📉 **Atenção:** " + ", ".join(
             f"{a['produtor']} (−{numero(a['queda_pct'], 0)}%)" for a in quedas[:3])
-            + " entregaram bem menos leite que a média da semana.")
+            + (" entregou" if len(quedas) == 1 else " entregaram")
+            + " bem menos leite que a média da semana.")
 
     st.markdown("### Módulos")
     cartoes = [
