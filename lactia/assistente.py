@@ -146,8 +146,8 @@ def responder_offline(pergunta: str, con: sqlite3.Connection, dolar: float | Non
     achado = conhecimento.buscar(pergunta)
     if achado:
         tema, resposta = achado
-        return (resposta + f"\n\n<sub>📚 Tema: {tema}. Resposta básica do modo sem IA. "
-                "Com a IA ligada, pergunte do seu jeito e com mais detalhes.</sub>")
+        return (resposta + f"\n\n_📚 Tema: {tema}. Resposta básica do modo sem IA. "
+                "Com a IA ligada, pergunte do seu jeito e com mais detalhes._")
 
     return ("Ainda não sei responder isso no modo sem IA. Eu respondo, por exemplo:\n\n"
             "- **Seus números:** *importar leite em pó compensa?*, *custo por litro este mês*, "
