@@ -253,3 +253,42 @@ def titulo_html(texto: str) -> str:
 def aviso_html(texto: str) -> str:
     return f'<div class="ac-aviso">⚖️ {escape(texto)}</div>'
 
+
+
+def chat_css() -> str:
+    """Visual do chat no estilo Claude: coluna central, balão do usuário à direita, caixa arredondada."""
+    return f"""
+<style>
+[data-testid="stMainBlockContainer"], .block-container {{ max-width: 860px !important; }}
+[data-testid="stChatMessage"] {{ background: transparent; padding: .35rem 0; gap: .7rem; }}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) {{ flex-direction: row-reverse; }}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageContent"] {{
+  background: #dfece4; border-radius: 18px 18px 4px 18px; padding: .65rem 1rem; max-width: 82%;
+  margin-left: auto; color: #13261c;
+}}
+[data-testid="stChatMessage"]:has([data-testid="stChatMessageAvatarUser"]) [data-testid="stChatMessageAvatarUser"] {{ display: none; }}
+[data-testid="stChatMessageContent"] {{ font-size: 1.02rem; line-height: 1.6; }}
+[data-testid="stChatMessageContent"] p {{ margin-bottom: .55rem; }}
+[data-testid="stChatMessageContent"] table {{ font-size: .92rem; }}
+[data-testid="stBottom"], [data-testid="stBottom"] > div, [data-testid="stBottomBlockContainer"] {{ background: transparent !important; }}
+[data-testid="stBottomBlockContainer"] {{ padding-bottom: 1.2rem; max-width: 860px; }}
+[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"], [data-testid="stSidebar"] .stButton button[kind="tertiary"] {{ justify-content: flex-start; text-align: left; padding: .35rem .6rem; border-radius: 10px; }}
+[data-testid="stSidebar"] [data-testid="stBaseButton-tertiary"]:hover {{ background: rgba(255,255,255,.08); }}
+[data-testid="stChatInput"] {{ border-radius: 22px !important; box-shadow: 0 8px 28px rgba(11,37,64,.18);
+  border: 1px solid #d7e2db !important; background: #fff !important; }}
+[data-testid="stChatInput"] textarea {{ font-size: 1.02rem; }}
+.ac-ola {{ text-align: center; margin: 9vh 0 1.6rem; }}
+.ac-ola .logo {{ font-size: 2.6rem; }}
+.ac-ola h2 {{ font-family: 'Outfit', sans-serif !important; font-size: clamp(1.7rem, 4.2vw, 2.4rem) !important;
+  color: {AZUL} !important; font-weight: 700 !important; margin: .2rem 0 .3rem !important; }}
+.ac-ola h2 em {{ font-style: normal; color: {VERDE}; }}
+.ac-ola p {{ color: #5b6b62; margin: 0; }}
+.stButton button p {{ text-align: left; }}
+</style>"""
+
+
+def boas_vindas_html(saudacao: str) -> str:
+    return (f'<div class="ac-ola"><div class="logo">🌾</div>'
+            f'<h2>{escape(saudacao)}! Como posso <em>ajudar</em>?</h2>'
+            '<p>Pergunte sobre crédito rural, caixa da fazenda, mercado ou qualquer dúvida do campo. '
+            'Você também pode anexar PDF e planilhas.</p></div>')

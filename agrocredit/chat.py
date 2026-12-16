@@ -1,0 +1,122 @@
+"""Chat no estilo Claude para a AgroCredit AI: conversas, anexos e respostas em tempo real.
+
+- Cada conversa guarda título, mensagens e anexos lidos (só na sessão do navegador).
+- Anexos: PDF, CSV, Excel e TXT viram texto e entram no contexto da pergunta.
+- Com a chave da IA, a resposta vem do Claude (streaming). Sem chave, o "modo sem IA"
+  responde com as regras de crédito e a base de temas do agro.
+"""
+
+from __future__ import annotations
+
+import io
+import time
+import uuid
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from . import assistente
+
+LIMITE_ANEXO = 12_000          # caracteres de cada anexo enviados à IA
+TIPOS_ANEXO = ["pdf", "csv", "xlsx", "txt", "md"]
+
+SUGESTOES = [
+    ("💰", "Capacidade de pagamento", "Essa fazenda suporta o financiamento pedido?"),
+    ("📉", "Teste de estresse", "O que acontece com o caixa se o preço cair 15%?"),
+    ("📊", "Entender o AgroScore", "Explique o AgroScore deste produtor e o que melhoraria a nota."),
+    ("🌱", "Dúvida do campo", "Como fazer a calagem do solo antes do plantio?"),
+]
+
+
+def saudacao(agora: datetime | None = None) -> str:
+    h = (agora or datetime.now(ZoneInfo("America/Sao_Paulo"))).hour
+    return "Bom dia" if 5 <= h < 12 else ("Boa tarde" if 12 <= h < 18 else "Boa noite")
+
+
+def nova_conversa() -> dict:
+    return {"id": uuid.uuid4().hex[:8], "titulo": "Nova conversa", "msgs": [],
+            "criada": time.time()}
+
+
+def titulo_de(texto: str, limite: int = 42) -> str:
+    t = " ".join((texto or "").split())
+    if not t:
+        return "Nova conversa"
+    return t if len(t) <= limite else t[: limite - 1].rstrip() + "…"
+
+
+def extrair_anexo(nome: str, dados: bytes) -> str:
+    """Texto de um arquivo enviado (PDF, CSV, Excel, TXT). Levanta ValueError se não ler."""
+    ext = nome.lower().rsplit(".", 1)[-1] if "." in nome else ""
+    if ext == "pdf":
+        from pypdf import PdfReader
+        leitor = PdfReader(io.BytesIO(dados))
+        texto = "\n".join((pg.extract_text() or "") for pg in leitor.pages[:30])
+    elif ext in ("csv", "xlsx"):
+        import pandas as pd
+        df = pd.read_csv(io.BytesIO(dados), sep=None, engine="python") if ext == "csv" \
+            else pd.read_excel(io.BytesIO(dados))
+        texto = f"Tabela com {len(df)} linhas e colunas {list(df.columns)}:\n" + df.head(200).to_csv(index=False)
+    elif ext in ("txt", "md"):
+        texto = dados.decode("utf-8", errors="replace")
+    else:
+        raise ValueError(f"Tipo de arquivo não suportado: .{ext}")
+    texto = texto.strip()
+    if not texto:
+        raise ValueError("Não encontrei texto no arquivo (pode ser um PDF escaneado).")
+    return texto[:LIMITE_ANEXO]
+
+
+def conteudo_para_ia(msg: dict) -> str:
+    """Mensagem do usuário com os anexos colados, no formato que vai para a IA."""
+    partes = [msg["content"]]
+    for a in msg.get("anexos", []):
+        partes.append(f"\n\n[Anexo: {a['nome']}]\n{a['texto']}")
+    return "".join(partes)
+
+
+def historico_para_ia(msgs: list[dict]) -> list[dict]:
+    return [{"role": m["role"], "content": conteudo_para_ia(m) if m["role"] == "user" else m["content"]}
+            for m in msgs]
+
+
+def resposta_offline(pergunta: str, prod, precos, analise, anexos: list[dict] | None = None) -> str:
+    """Resposta sem IA: regras de crédito, depois a base de temas do campo."""
+    base = (assistente.responder_offline(pergunta, prod, precos, analise) if prod else
+            "No modo sem IA eu respondo sobre os temas do campo (solo, pasto, gado, sanidade, crédito rural...) "
+            "e, com **Usar os números do produtor** ligado, sobre a análise de crédito. "
+            "Para conversar sobre qualquer assunto, ative a IA (veja AGROCREDIT.md).")
+    if "modo sem IA" not in base:
+        resposta = base
+    else:
+        try:
+            from lactia import conhecimento
+            achado = conhecimento.buscar(pergunta)
+        except Exception:
+            achado = None
+        if achado:
+            tema, texto = achado
+            resposta = f"{texto}\n\n_📚 Tema: {tema}_"
+        else:
+            resposta = base
+    if anexos:
+        nomes = ", ".join(a["nome"] for a in anexos)
+        resposta += (f"\n\n📎 Recebi {nomes}. A leitura e o resumo de documentos precisam da IA ligada "
+                     "(chave ANTHROPIC_API_KEY nos Secrets do site).")
+    return resposta
+
+
+def digitar(texto: str, pausa: float = 0.012):
+    """Gera o texto aos poucos, para o modo sem IA ter o mesmo efeito de 'digitando'."""
+    for palavra in texto.split(" "):
+        yield palavra + " "
+        time.sleep(pausa)
+
+
+def exportar_markdown(conversa: dict) -> str:
+    linhas = [f"# {conversa['titulo']}", ""]
+    for m in conversa["msgs"]:
+        quem = "Você" if m["role"] == "user" else "AgroCredit AI"
+        linhas.append(f"**{quem}:**\n\n{m['content']}\n")
+        for a in m.get("anexos", []):
+            linhas.append(f"_(anexo: {a['nome']})_\n")
+    return "\n".join(linhas)

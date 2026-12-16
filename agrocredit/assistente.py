@@ -16,7 +16,7 @@ from .formato import brl, pct, vezes
 from .produtores import PRODUTOS
 
 MODELO_PADRAO = os.getenv("AGROCREDIT_MODELO", "claude-sonnet-5-5")
-MAX_TOKENS = 1200
+MAX_TOKENS = 1500
 LIMITE_PERGUNTAS = 30
 
 SISTEMA = """Você é a AgroCredit AI, assistente de inteligência de crédito rural para bancos, cooperativas,
@@ -32,6 +32,10 @@ Como responder:
 - Preços de mercado são referências com data; diga isso quando usar.
 - Para temas jurídicos, tributários ou regras específicas de linhas oficiais (Pronaf, Pronamp, Moderfrota, Plano Safra),
   explique o conceito e recomende confirmar as condições vigentes com a instituição.
+- Você também conversa sobre qualquer assunto do agro e do campo (lavoura, pecuária, sanidade, máquinas, gestão),
+  e sobre dúvidas gerais, como um assistente completo. Use markdown (títulos curtos, listas e tabelas) quando ajudar.
+- Quando a mensagem trouxer [Anexo: ...], leia o conteúdo, resuma o que importa para crédito e aponte números,
+  riscos e documentos faltantes.
 """
 
 
