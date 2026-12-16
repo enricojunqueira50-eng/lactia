@@ -24,7 +24,7 @@ st.set_page_config(page_title="LactIA", page_icon="🥛", layout="wide")
 # ---------------------------------------------------------------- Fundo de fazenda
 with st.sidebar:
     st.header("🎨 Aparência")
-    fundo = st.selectbox("Fundo do painel", FUNDOS, index=FUNDOS.index("Pôr do sol na fazenda"))
+    fundo = st.selectbox("Fundo do painel", FUNDOS, index=0)
 aplicar_fundo(st, fundo)
 st.title("🥛 LactIA — Inteligência para Laticínios")
 st.caption("Fazenda • Laticínio • Importação")
