@@ -13,3 +13,5 @@ venv/
 # Segredos
 .env
 .streamlit/secrets.toml
+
+dados/

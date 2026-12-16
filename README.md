@@ -1,47 +1,57 @@
-# 🥛 LactIA — Inteligência para Laticínios
+# 🌾 AgroCredit AI — Inteligência financeira para quem produz
 
-**Fazenda • Laticínio • Importação**, tudo numa ferramenta com IA.
+Plataforma de **inteligência de crédito rural** para bancos, cooperativas de crédito, fintechs e
+empresas do agronegócio. A IA transforma produção, preços, custos, dívidas e clima em um
+**parecer claro para o analista**. A decisão final é sempre humana.
 
-O LactIA:
+**Site (demonstração):** https://lactia.streamlit.app
 
-- **entende frases do dia a dia**, como "produtor Joao entregou 420 litros", e salva o registro sozinho;
-- **calcula o custo médio por litro** pelas despesas e entregas de cada mês;
-- **permite revisar e corrigir coletas, análises e despesas** no histórico;
-- **mantém cadastro de produtores** e sugere nomes parecidos ao lançar coletas e análises;
-- **calcula o pagamento de cada produtor** pela qualidade do leite (gordura, proteína, CCS e CBT);
-- **compara leite em pó importado com leite local**, somando câmbio, frete e impostos;
-- **busca o dólar no Banco Central**, mostra a tendência e calcula o **"dólar de empate"**, a cotação a partir da qual importar deixa de compensar.
+## O que tem no sistema
+
+| Módulo | O que faz |
+|---|---|
+| 🏠 Início | Carteira de produtores, AgroScore médio, alertas e atalhos |
+| 📊 Análise de crédito | AgroScore (0–1000, 5 pilares), fluxo de caixa de 12 meses, endividamento, testes de estresse, **gêmeo digital** e **dossiê em PDF** |
+| 🧮 Simulador | Price ou SAC, carência, gráfico de juros × amortização e se a parcela cabe no caixa |
+| 🚜 Expansão | Vacas, trator, pivô, galpão: VPL, TIR, payback e cobertura da dívida antes/depois |
+| 📈 Mercado | Leite, soja, milho e boi (Cepea), dólar e Selic (Banco Central) e o efeito na carteira |
+| 🤖 Assistente IA | Chat em português com os números do produtor ("essa fazenda suporta R$ 2 milhões?") |
+| 💬 WhatsApp | Simulador do bot + servidor pronto para a API oficial do WhatsApp |
+| 🗂️ Carteira e cadastro | Cadastro de produtores com autorização LGPD |
 
 ## Como rodar (Windows)
 
+Dê dois cliques em `INICIAR.bat`, ou no terminal:
+
 ```powershell
-cd LactIA
-python -m venv .venv
-.venv\Scripts\activate
 python -m pip install -r requirements.txt
-python -m pytest            # testes: devem passar todos
+python -m pytest            # testes
 streamlit run app.py        # abre o painel no navegador
 ```
 
 ## Estrutura
 
 ```
-LactIA/
-├── app.py                  painel web (Streamlit)
-├── lactia/
-│   ├── interpretador.py    entende as frases (a parte de IA)
-│   ├── numeros.py          lê "3.000", "3,6", "1.250,50"
-│   ├── pagamento.py        pagamento por qualidade
-│   ├── fazenda.py          custos mensais da fazenda por litro
-│   ├── importacao.py       importar x comprar local, cenários de câmbio
-│   ├── cambio.py           API do Banco Central + previsão
-│   └── banco.py            banco SQLite (arquivo lactia.db)
-├── tests/test_lactia.py    testes automáticos
-└── TAREFAS.md              o que você vai programar em seguida
+app.py                  painel web (Streamlit)
+agrocredit/             motor da AgroCredit AI
+  produtores.py         ficha do produtor e carteira de demonstração (fictícia)
+  mercado.py            preços de referência, dólar e Selic
+  financas.py           receita, custos, fluxo de caixa, DSCR, capacidade de pagamento
+  agroscore.py          AgroScore experimental (regras transparentes)
+  riscos.py             cenários de preço/seca/custos e gêmeo digital
+  simulador.py          tabela Price e SAC com carência
+  expansao.py           VPL, TIR e payback de investimentos
+  dossie.py             dossiê de crédito em PDF
+  assistente.py         chat de IA (Claude) com modo sem IA
+  whatsapp.py           "cabeça" do bot de WhatsApp
+  visual.py             cores, fontes e o fundo desenhado em código
+whatsapp_bot/           servidor do WhatsApp (FastAPI) — veja WHATSAPP.md
+lactia/                 módulos do projeto anterior (laticínio), mantidos como biblioteca
+tests/                  testes automáticos
 ```
 
-## Avisos
+Documentos: **AGROCREDIT.md** (plano da empresa e metodologia), **WHATSAPP.md** (bot),
+**ASSISTENTE.md** (chave da IA), **TAREFAS.md** (próximos passos), **PROJETO.md** (histórico).
 
-- Os **impostos são simplificados** e os valores padrão são **exemplos**. As alíquotas dependem do produto (NCM), da origem (Mercosul ou não) e do estado. Confirme com um despachante ou contador.
-- A previsão de câmbio é um **modelo simples, feito para estudo**. Ela não garante o preço futuro.
-- As regras de pagamento por qualidade são exemplos. Ajuste `REGRAS_PADRAO` em `pagamento.py` à política do seu laticínio.
+> Todos os produtores e instituições da demonstração são fictícios. O AgroScore é experimental e
+> precisa de validação com dados reais e revisão jurídica antes de uso comercial.
