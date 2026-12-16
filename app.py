@@ -9,7 +9,7 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 
-from lactia import backup, banco, cambio, demo, fazenda, fechamento, producao
+from lactia import assistente, backup, banco, cambio, demo, fazenda, fechamento, producao
 from lactia.relatorio import gerar_pdf, nome_mes
 from lactia.formato import brl, descrever, litros, numero
 from lactia.importacao import (ParametrosImportacao, cambio_de_empate, comparar,
@@ -82,10 +82,10 @@ def dolar_hoje():
     """Cotação do dólar no Banco Central, guardada por 1 hora."""
     return cambio.cotacao_atual()
 
-(aba_lancar, aba_fazenda, aba_pagamento, aba_fechamento, aba_importacao, aba_cambio,
- aba_historico, aba_produtores) = st.tabs(
-    ["💬 Lançar", "🚜 Fazenda", "💰 Pagamento", "📅 Fechamento", "🌎 Importar ou comprar local",
-     "💵 Câmbio", "🗂️ Histórico", "🧑‍🌾 Produtores"])
+(aba_assistente, aba_lancar, aba_fazenda, aba_pagamento, aba_fechamento, aba_importacao,
+ aba_cambio, aba_historico, aba_produtores) = st.tabs(
+    ["🤖 Assistente", "💬 Lançar", "🚜 Fazenda", "💰 Pagamento", "📅 Fechamento",
+     "🌎 Importar ou comprar local", "💵 Câmbio", "🗂️ Histórico", "🧑‍🌾 Produtores"])
 
 
 def salvar_registro(registro: dict) -> bool:
@@ -105,6 +105,66 @@ def avisar_queda(registro: dict) -> None:
         st.warning(f"📉 {a['produtor']} entregou {litros(a['litros'])}, "
                    f"{numero(a['queda_pct'], 0)}% abaixo da média dos últimos 7 dias "
                    f"({litros(a['media'])}).")
+
+# ---------------------------------------------------------------- Assistente (chat)
+with aba_assistente:
+    st.subheader("🤖 Pergunte ao LactIA")
+    chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
+    dolar_chat = dolar_hoje() or banco.ultimo_cambio(con, "USD")
+    if chave:
+        st.caption("Respostas com inteligência artificial (Claude), usando os dados do seu LactIA. "
+                   "Confira valores importantes antes de decidir.")
+    else:
+        st.caption("Modo sem IA: respondo dólar, importação, custo por litro, pagamento e quedas "
+                   "de produção. Para perguntas livres, ative a IA (veja ASSISTENTE.md).")
+
+    if "chat" not in st.session_state:
+        st.session_state.chat = [{"role": "assistant", "content":
+            "Olá! Sou o assistente do LactIA. Pergunte sobre **importação** (dólar, impostos, "
+            "se compensa importar) ou sobre a **fazenda** (custo por litro, qualidade do leite, "
+            "pagamento, produção)."}]
+
+    c_limpar, _ = st.columns([1, 4])
+    if c_limpar.button("🧹 Nova conversa"):
+        st.session_state.chat = st.session_state.chat[:1]
+        st.rerun()
+
+    for m in st.session_state.chat:
+        with st.chat_message(m["role"], avatar="🥛" if m["role"] == "assistant" else "🧑‍🌾"):
+            st.markdown(m["content"])
+
+    sugestoes = ["Importar leite em pó compensa hoje?", "Qual o custo por litro este mês?",
+                 "Algum produtor teve queda de produção?"]
+    escolhida = None
+    cols = st.columns(len(sugestoes))
+    for col, texto in zip(cols, sugestoes):
+        if col.button(texto, key=f"sug-{texto}"):
+            escolhida = texto
+
+    pergunta = st.chat_input("Escreva sua pergunta sobre importação ou fazenda...") or escolhida
+    perguntas_feitas = sum(1 for m in st.session_state.chat if m["role"] == "user")
+    if pergunta and perguntas_feitas >= assistente.LIMITE_PERGUNTAS:
+        st.warning("Limite de perguntas desta conversa atingido. Clique em 'Nova conversa'.")
+    elif pergunta:
+        st.session_state.chat.append({"role": "user", "content": pergunta})
+        with st.chat_message("user", avatar="🧑‍🌾"):
+            st.markdown(pergunta)
+        with st.chat_message("assistant", avatar="🥛"):
+            if chave:
+                try:
+                    contexto = assistente.montar_contexto(con, dolar_chat)
+                    resposta = st.write_stream(assistente.responder_ia(
+                        [m for m in st.session_state.chat if m is not st.session_state.chat[0]],
+                        contexto, chave))
+                except Exception as exc:
+                    resposta = ("Não consegui falar com a IA agora (" + type(exc).__name__ +
+                                "). Respondendo no modo sem IA:\n\n" +
+                                assistente.responder_offline(pergunta, con, dolar_chat))
+                    st.markdown(resposta)
+            else:
+                resposta = assistente.responder_offline(pergunta, con, dolar_chat)
+                st.markdown(resposta)
+        st.session_state.chat.append({"role": "assistant", "content": resposta})
 
 # ---------------------------------------------------------------- Lançar
 with aba_lancar:
