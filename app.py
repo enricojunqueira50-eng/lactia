@@ -1,4 +1,4 @@
-"""LactIA - painel web.
+"""FazendIA - gestão inteligente da fazenda e do leite (painel web).
 
 Rodar:  streamlit run app.py
 """
@@ -16,76 +16,67 @@ from lactia.importacao import (ParametrosImportacao, cambio_de_empate, comparar,
                                simular_cambio)
 from lactia.interpretador import interpretar
 from lactia.validacao import verificar
-from lactia.tema import FUNDOS, aplicar_fundo
+from lactia.tema import FOTO_URL, FUNDOS, aplicar_fundo
 from lactia.pagamento import pagamento_produtor
+from lactia import visual
 
-st.set_page_config(page_title="LactIA", page_icon="🥛", layout="wide")
+NOME = "FazendIA"
+st.set_page_config(page_title=f"{NOME} · Gestão inteligente da fazenda", page_icon="🌾",
+                   layout="wide", initial_sidebar_state="expanded")
+visual.aplicar_estilo(st)
 
-# ---------------------------------------------------------------- Fundo de fazenda
+MODULOS = ["🏠 Início", "🤖 Assistente IA", "🥛 Leite e produtores", "🚜 Fazenda e custos",
+           "🌎 Mercado e importação"]
+if "modulo" not in st.session_state:
+    st.session_state.modulo = MODULOS[0]
+
+
+def ir_para(modulo: str) -> None:
+    st.session_state.modulo = modulo
+
+
+# ---------------------------------------------------------------- Barra lateral
 with st.sidebar:
-    st.header("🎨 Aparência")
-    fundo = st.selectbox("Fundo do painel", FUNDOS, index=0)
+    st.markdown(visual.marca_html(NOME), unsafe_allow_html=True)
+    st.radio("Módulos", MODULOS, key="modulo", label_visibility="collapsed")
+    st.divider()
+    with st.expander("⚙️ Configurações"):
+        fundo = st.selectbox("Fundo do painel", FUNDOS, index=0)
+        modo_demo = st.toggle("Usar dados de demonstração",
+                              value=(os.getenv("LACTIA_DEMO") == "1"  # no site online:
+                                     or os.path.exists(os.path.join(os.path.dirname(__file__), "SITE_DEMO"))),
+                              help="Abre um banco separado (demo.db) com 10 produtores e 3 meses "
+                                   "de dados fictícios. Seus dados reais não são alterados.")
+        if modo_demo and st.button("Recriar dados de demonstração"):
+            demo.recriar_demo().close()
+            st.rerun()
 aplicar_fundo(st, fundo)
-st.markdown("""
-<style>
-.lactia-topo {margin: 0 0 1.2rem 0;}
-.lactia-logo {font-size: clamp(2.6rem, 7vw, 4.2rem); font-weight: 800; line-height: 1;
-  letter-spacing: -0.02em; color: #1f3d2b;}
-.lactia-logo b {color: #2e8b57;}
-.lactia-sub {display: block; margin-top: .45rem; font-size: clamp(1.05rem, 2.6vw, 1.35rem);
-  font-weight: 500; color: #3d4a3f;}
-.lactia-tags {display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .7rem;}
-.lactia-tags span {background: #e6f2e9; color: #1f5f3a; border-radius: 999px;
-  padding: .2rem .75rem; font-size: .85rem; font-weight: 600;}
-</style>
-<div class="lactia-topo">
-  <div class="lactia-logo">🥛 Lact<b>IA</b></div>
-  <span class="lactia-sub">Inteligência artificial para o leite — da fazenda ao mercado</span>
-  <div class="lactia-tags"><span>🚜 Fazenda</span><span>🏭 Laticínio</span><span>🌎 Importação</span></div>
-</div>
-""", unsafe_allow_html=True)
-
-with st.sidebar:
-    st.header("🎬 Demonstração")
-    modo_demo = st.toggle("Usar dados de demonstração",
-                          value=(os.getenv("LACTIA_DEMO") == "1"  # no site online:
-                                 or os.path.exists(os.path.join(os.path.dirname(__file__), "SITE_DEMO"))),
-                          help="Abre um banco separado (demo.db) com 10 produtores e 3 meses "
-                               "de dados fictícios. Seus dados reais não são alterados.")
-    if modo_demo and st.button("Recriar dados de demonstração"):
-        demo.recriar_demo().close()
-        st.rerun()
 
 if modo_demo:
     con = demo.conectar_demo()
-    st.info("🎬 **Modo demonstração** — dados fictícios. Desligue na barra lateral para voltar "
-            "aos seus dados reais.")
 else:
     con = banco.conectar()
     backup.backup_diario(banco.CAMINHO_PADRAO)  # 1 cópia automática por dia
 
 with st.sidebar:
-    st.header("💾 Backup")
+    with st.expander("💾 Backup"):
+        if modo_demo:
+            st.caption("Backup desligado no modo demonstração.")
+        else:
+            copias = backup.listar_backups(banco.CAMINHO_PADRAO)
+            st.caption(f"{len(copias)} cópia(s) na pasta backups/. "
+                       + (f"Última: {copias[-1].stem.split('_', 1)[1].replace('_', ' ')}" if copias else ""))
+            if st.button("Fazer backup agora"):
+                destino = backup.fazer_backup(banco.CAMINHO_PADRAO)
+                st.success(f"Backup salvo: {destino.name}" if destino else "Ainda não há dados para salvar.")
     if modo_demo:
-        st.caption("Backup desligado no modo demonstração.")
-    else:
-        copias = backup.listar_backups(banco.CAMINHO_PADRAO)
-        st.caption(f"{len(copias)} cópia(s) na pasta backups/. "
-                   + (f"Última: {copias[-1].stem.split('_', 1)[1].replace('_', ' ')}" if copias else ""))
-        if st.button("Fazer backup agora"):
-            destino = backup.fazer_backup(banco.CAMINHO_PADRAO)
-            st.success(f"Backup salvo: {destino.name}" if destino else "Ainda não há dados para salvar.")
+        st.caption("🎬 Modo demonstração: dados fictícios.")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
 def dolar_hoje():
     """Cotação do dólar no Banco Central, guardada por 1 hora."""
     return cambio.cotacao_atual()
-
-(aba_assistente, aba_lancar, aba_fazenda, aba_pagamento, aba_fechamento, aba_importacao,
- aba_cambio, aba_historico, aba_produtores) = st.tabs(
-    ["🤖 Assistente", "💬 Lançar", "🚜 Fazenda", "💰 Pagamento", "📅 Fechamento",
-     "🌎 Importar ou comprar local", "💵 Câmbio", "🗂️ Histórico", "🧑‍🌾 Produtores"])
 
 
 def salvar_registro(registro: dict) -> bool:
@@ -107,22 +98,23 @@ def avisar_queda(registro: dict) -> None:
                    f"({litros(a['media'])}).")
 
 # ---------------------------------------------------------------- Assistente (chat)
-with aba_assistente:
-    st.subheader("🤖 Pergunte ao LactIA")
+def tela_assistente():
+    st.subheader("🤖 Pergunte ao FazendIA")
     chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
     dolar_chat = dolar_hoje() or banco.ultimo_cambio(con, "USD")
     if chave:
-        st.caption("Respostas com inteligência artificial (Claude), usando os dados do seu LactIA. "
+        st.caption("Respostas com inteligência artificial (Claude), usando os dados da sua fazenda. "
                    "Confira valores importantes antes de decidir.")
     else:
-        st.caption("Modo sem IA: respondo dólar, importação, custo por litro, pagamento e quedas "
-                   "de produção. Para perguntas livres, ative a IA (veja ASSISTENTE.md).")
+        st.caption("Modo sem IA: respondo os números da sua fazenda e mais de 20 temas do agro "
+                   "(solo, soja, milho, pasto, silagem, sanidade, crédito...). "
+                   "Para perguntas livres, ative a IA (veja ASSISTENTE.md).")
 
     if "chat" not in st.session_state:
         st.session_state.chat = [{"role": "assistant", "content":
-            "Olá! Sou o assistente do LactIA. Pergunte sobre **importação** (dólar, impostos, "
-            "se compensa importar) ou sobre a **fazenda** (custo por litro, qualidade do leite, "
-            "pagamento, produção)."}]
+            "Olá! Sou o assistente do **FazendIA**. Pode perguntar **qualquer coisa sobre a fazenda**: "
+            "lavoura, solo, pasto, gado de leite e de corte, sanidade, custos, crédito rural, "
+            "e também sobre **importação** e o mercado."}]
 
     c_limpar, _ = st.columns([1, 4])
     if c_limpar.button("🧹 Nova conversa"):
@@ -133,15 +125,15 @@ with aba_assistente:
         with st.chat_message(m["role"], avatar="🥛" if m["role"] == "assistant" else "🧑‍🌾"):
             st.markdown(m["content"])
 
-    sugestoes = ["Importar leite em pó compensa hoje?", "Qual o custo por litro este mês?",
-                 "Algum produtor teve queda de produção?"]
+    sugestoes = ["Importar leite em pó compensa hoje?", "Como fazer calagem do solo?",
+                 "Como controlar carrapato?", "Qual o custo por litro este mês?"]
     escolhida = None
     cols = st.columns(len(sugestoes))
     for col, texto in zip(cols, sugestoes):
         if col.button(texto, key=f"sug-{texto}"):
             escolhida = texto
 
-    pergunta = st.chat_input("Escreva sua pergunta sobre importação ou fazenda...") or escolhida
+    pergunta = st.chat_input("Pergunte qualquer coisa sobre a sua fazenda...") or escolhida
     perguntas_feitas = sum(1 for m in st.session_state.chat if m["role"] == "user")
     if pergunta and perguntas_feitas >= assistente.LIMITE_PERGUNTAS:
         st.warning("Limite de perguntas desta conversa atingido. Clique em 'Nova conversa'.")
@@ -167,7 +159,7 @@ with aba_assistente:
         st.session_state.chat.append({"role": "assistant", "content": resposta})
 
 # ---------------------------------------------------------------- Lançar
-with aba_lancar:
+def tela_lancar():
     st.subheader("Escreva do jeito que você fala")
     st.markdown(
         "- `produtor Joao entregou 420 litros ontem`\n"
@@ -261,7 +253,7 @@ with aba_lancar:
                     st.warning("Não entendi essa frase. Ensine o interpretador (veja TAREFAS.md).")
 
 # ---------------------------------------------------------------- Fazenda
-with aba_fazenda:
+def tela_fazenda():
     st.subheader("Custo médio da fazenda por litro")
     mes_selecionado = st.date_input("Mês de referência", value=date.today())
     resumo_mes = fazenda.resumo_mensal(con, mes_selecionado.strftime("%Y-%m"))
@@ -285,7 +277,7 @@ with aba_fazenda:
         st.success("Nenhuma queda acima de 20%. 👍")
 
 # ---------------------------------------------------------------- Pagamento
-with aba_pagamento:
+def tela_pagamento():
     st.subheader("Pagamento por qualidade")
     resumo = banco.resumo_produtores(con)
     if not resumo:
@@ -304,7 +296,7 @@ with aba_pagamento:
         st.metric("Total a pagar", brl(df['Total R$'].sum()))
 
 # ---------------------------------------------------------------- Fechamento
-with aba_fechamento:
+def tela_fechamento():
     st.subheader("📅 Fechamento do mês")
     st.caption("Calcula o pagamento de todos os produtores, gera o PDF de cada um e trava "
                "os lançamentos do mês.")
@@ -331,7 +323,7 @@ with aba_fechamento:
 
         if fechamento.mes_fechado(con, mes_sel):
             st.markdown("**📄 Demonstrativos em PDF**")
-            laticinio = st.text_input("Nome do laticínio no PDF", value="Laticínio LactIA")
+            laticinio = st.text_input("Nome do laticínio no PDF", value="Laticínio FazendIA")
             try:
                 st.download_button("Baixar PDF de todos os produtores",
                                    gerar_pdf(itens, mes_sel, laticinio),
@@ -362,7 +354,7 @@ with aba_fechamento:
                     st.rerun()
 
 # ---------------------------------------------------------------- Importação
-with aba_importacao:
+def tela_importacao():
     st.subheader("Leite em pó importado x leite local")
     st.warning("Impostos simplificados e valores de EXEMPLO. Confirme alíquotas "
                "com despachante/contador antes de decidir.")
@@ -418,7 +410,7 @@ with aba_importacao:
         st.json(res["detalhe"])
 
 # ---------------------------------------------------------------- Câmbio
-with aba_cambio:
+def tela_cambio():
     st.subheader("Dólar — Banco Central")
     dias = st.slider("Dias de histórico", 30, 365, 90)
     try:
@@ -435,7 +427,7 @@ with aba_cambio:
         st.error(f"Não consegui buscar o câmbio ({e}). Lance manualmente: 'dolar 5,40'.")
 
 # -------------------------------------------------------------- Histórico
-with aba_historico:
+def tela_historico():
     st.subheader("Histórico de coletas, análises e despesas")
     registros = banco.listar_historico(con)
     if not registros:
@@ -535,7 +527,7 @@ with aba_historico:
                         st.error("O registro não foi encontrado; atualize o histórico e tente novamente.")
 
 # ------------------------------------------------------------- Produtores
-with aba_produtores:
+def tela_produtores():
     st.subheader("Cadastro de produtores")
     with st.form("form-produtor"):
         nome_produtor = st.text_input("Nome do produtor")
@@ -562,3 +554,67 @@ with aba_produtores:
         st.dataframe(df_produtores, hide_index=True, width="stretch")
     else:
         st.info("Cadastre os produtores para receber sugestões ao lançar registros.")
+
+
+# ---------------------------------------------------------------- Início
+def tela_inicio():
+    hoje = date.today()
+    mes = fazenda.resumo_mensal(con, hoje.strftime("%Y-%m"))
+    resumo = banco.resumo_produtores(con)
+    itens_mes = fechamento.calcular_mes(con, hoje.strftime("%Y-%m"))
+    dolar = dolar_hoje() or banco.ultimo_cambio(con, "USD")
+
+    st.markdown(visual.hero_html(NOME, FOTO_URL), unsafe_allow_html=True)
+    b1, b2, _ = st.columns([1.2, 1.2, 2])
+    b1.button("🤖 Perguntar à IA", type="primary", on_click=ir_para, args=(MODULOS[1],),
+              use_container_width=True)
+    b2.button("🥛 Lançar coleta", on_click=ir_para, args=(MODULOS[2],), use_container_width=True)
+
+    st.markdown(visual.numeros_html([
+        (str(len(resumo)), "produtores ativos"),
+        (litros(mes["litros"]), "de leite no mês"),
+        (brl(sum(i["total"] for i in itens_mes), 0), "a pagar no mês"),
+        (brl(dolar, 2) if dolar else "—", "dólar hoje"),
+    ]), unsafe_allow_html=True)
+
+    quedas = producao.alertas_queda(con)
+    if quedas:
+        st.warning("📉 **Atenção:** " + ", ".join(
+            f"{a['produtor']} (−{numero(a['queda_pct'], 0)}%)" for a in quedas[:3])
+            + " entregaram bem menos leite que a média da semana.")
+
+    st.markdown("### Módulos")
+    cartoes = [
+        ("🤖", "Assistente IA", "Tire dúvidas sobre lavoura, pecuária, custos, crédito e importação.", MODULOS[1]),
+        ("🥛", "Leite e produtores", "Coletas por frase, qualidade, pagamento, fechamento do mês e PDFs.", MODULOS[2]),
+        ("🚜", "Fazenda e custos", "Custo por litro, alertas de produção e histórico de lançamentos.", MODULOS[3]),
+        ("🌎", "Mercado e importação", "Dólar do dia, importar ou comprar local e dólar de empate.", MODULOS[4]),
+    ]
+    cols = st.columns(2)
+    for i, (icone, titulo, texto, destino) in enumerate(cartoes):
+        with cols[i % 2]:
+            with st.container(border=True):
+                st.markdown(visual.cartao_html(icone, titulo, texto), unsafe_allow_html=True)
+                st.button("Abrir →", key=f"abrir-{i}", on_click=ir_para, args=(destino,))
+
+
+# ---------------------------------------------------------------- Navegação
+SUBTELAS = {
+    MODULOS[0]: [("", tela_inicio)],
+    MODULOS[1]: [("", tela_assistente)],
+    MODULOS[2]: [("💬 Lançar", tela_lancar), ("💰 Pagamento", tela_pagamento),
+                 ("📅 Fechamento", tela_fechamento), ("🧑‍🌾 Produtores", tela_produtores)],
+    MODULOS[3]: [("🚜 Custos e alertas", tela_fazenda), ("🗂️ Histórico", tela_historico)],
+    MODULOS[4]: [("🌎 Importar ou comprar local", tela_importacao), ("💵 Câmbio", tela_cambio)],
+}
+
+modulo = st.session_state.modulo
+if modulo != MODULOS[0]:
+    st.markdown(visual.titulo_modulo_html(modulo), unsafe_allow_html=True)
+telas = SUBTELAS[modulo]
+if len(telas) == 1:
+    telas[0][1]()
+else:
+    for aba, (_, funcao) in zip(st.tabs([nome for nome, _ in telas]), telas):
+        with aba:
+            funcao()
