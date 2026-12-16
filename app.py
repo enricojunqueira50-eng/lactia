@@ -1,4 +1,4 @@
-"""FazendIA - gestão inteligente da fazenda e do leite (painel web).
+"""Agro Mind Dairy - gestão inteligente da fazenda e do leite (painel web).
 
 Rodar:  streamlit run app.py
 """
@@ -20,7 +20,7 @@ from lactia.tema import FOTO_URL, FUNDOS, aplicar_fundo
 from lactia.pagamento import pagamento_produtor
 from lactia import visual
 
-NOME = "FazendIA"
+NOME = "Agro Mind Dairy"
 st.set_page_config(page_title=f"{NOME} · Gestão inteligente da fazenda", page_icon="🌾",
                    layout="wide", initial_sidebar_state="auto")
 visual.aplicar_estilo(st)
@@ -99,7 +99,7 @@ def avisar_queda(registro: dict) -> None:
 
 # ---------------------------------------------------------------- Assistente (chat)
 def tela_assistente():
-    st.subheader("🤖 Pergunte ao FazendIA")
+    st.subheader("🤖 Pergunte ao Agro Mind Dairy")
     chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
     dolar_chat = dolar_hoje() or banco.ultimo_cambio(con, "USD")
     if chave:
@@ -112,7 +112,7 @@ def tela_assistente():
 
     if "chat" not in st.session_state:
         st.session_state.chat = [{"role": "assistant", "content":
-            "Olá! Sou o assistente do **FazendIA**. Pode perguntar **qualquer coisa sobre a fazenda**: "
+            "Olá! Sou o assistente do **Agro Mind Dairy**. Pode perguntar **qualquer coisa sobre a fazenda**: "
             "lavoura, solo, pasto, gado de leite e de corte, sanidade, custos, crédito rural, "
             "e também sobre **importação** e o mercado."}]
 
@@ -323,7 +323,7 @@ def tela_fechamento():
 
         if fechamento.mes_fechado(con, mes_sel):
             st.markdown("**📄 Demonstrativos em PDF**")
-            laticinio = st.text_input("Nome do laticínio no PDF", value="Laticínio FazendIA")
+            laticinio = st.text_input("Nome do laticínio no PDF", value="Laticínio Agro Mind Dairy")
             try:
                 st.download_button("Baixar PDF de todos os produtores",
                                    gerar_pdf(itens, mes_sel, laticinio),
