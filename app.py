@@ -8,7 +8,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agrocredit import (AVISO_DECISAO, agroscore, assistente, dossie, expansao, financas, mercado,
+from agrocredit import (AVISO_DECISAO, agroscore, assistente, chat, dossie, expansao, financas, mercado,
                         riscos, simulador, visual, whatsapp)
 from agrocredit.formato import brl, numero, pct, vezes
 from agrocredit.produtores import ATIVIDADES, Carteira, novo_produtor
@@ -26,7 +26,7 @@ FUNDO = fundo_uri()
 st.markdown(visual.css(FUNDO), unsafe_allow_html=True)
 
 MODULOS = ["🏠 Início", "📊 Análise de crédito", "🧮 Simulador", "🚜 Expansão", "📈 Mercado",
-           "🤖 Assistente IA", "💬 WhatsApp", "🗂️ Carteira e cadastro"]
+           "🤖 Chat IA", "💬 WhatsApp", "🗂️ Carteira e cadastro"]
 VERDE, AZUL, DOURADO, VERMELHO = "#1f8a54", "#0b2540", "#d6a334", "#c0392b"
 
 ss = st.session_state
@@ -129,7 +129,7 @@ def tela_inicio():
         ("🧮", "Simulador", "Price ou SAC, carência e se a parcela cabe no caixa da fazenda.", MODULOS[2]),
         ("🚜", "Expansão", "Vale a pena comprar vacas, trator ou pivô? VPL, TIR e payback.", MODULOS[3]),
         ("📈", "Mercado", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", MODULOS[4]),
-        ("🤖", "Assistente IA", "Pergunte em português: 'essa fazenda suporta R$ 2 milhões?'", MODULOS[5]),
+        ("🤖", "Chat IA", "Converse como no Claude: perguntas livres, anexos em PDF e planilhas.", MODULOS[5]),
         ("💬", "WhatsApp", "O produtor consulta, simula e lança despesas pelo celular.", MODULOS[6]),
     ]
     cols = st.columns(2)
@@ -418,47 +418,117 @@ def tela_mercado():
 
 
 def tela_assistente():
+    """Chat no estilo Claude: conversas na barra lateral, boas-vindas, anexos e streaming."""
     chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
-    st.caption(f"Conversando sobre **{PROD['nome']}**. "
-               + ("IA ligada." if chave else "Modo sem IA: respostas automáticas para as perguntas principais."))
-    if "chat" not in ss or ss.get("chat_produtor") != PROD["id"]:
-        ss.chat = [{"role": "assistant", "content":
-                    f"Olá! Sou a **AgroCredit AI**. Estou com os números da **{PROD['nome']}**. "
-                    "Pergunte, por exemplo, se a fazenda suporta o financiamento, o que acontece se o preço cair "
-                    "ou como está o endividamento."}]
-        ss.chat_produtor = PROD["id"]
-    sugestoes = ["Essa fazenda suporta o financiamento?", "E se o preço cair 15%?", "Qual o AgroScore e por quê?",
-                 "Como está o endividamento?"]
-    cols = st.columns(len(sugestoes))
-    escolhida = None
-    for c, s in zip(cols, sugestoes):
-        if c.button(s, width="stretch"):
-            escolhida = s
-    for m in ss.chat:
-        with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else "🧑‍💼"):
+    if "conversas" not in ss:
+        primeira = chat.nova_conversa()
+        ss.conversas, ss.conversa_id = {primeira["id"]: primeira}, primeira["id"]
+    conv = ss.conversas.get(ss.get("conversa_id")) or next(iter(ss.conversas.values()))
+    ss.conversa_id = conv["id"]
+
+    def nova():
+        c = chat.nova_conversa()
+        ss.conversas[c["id"]] = c
+        ss.conversa_id = c["id"]
+
+    def abrir(cid):
+        ss.conversa_id = cid
+
+    def apagar(cid):
+        ss.conversas.pop(cid, None)
+        if not ss.conversas:
+            nova()
+        ss.conversa_id = sorted(ss.conversas.values(), key=lambda c: -c["criada"])[0]["id"]
+
+    with st.sidebar:
+        st.divider()
+        st.button("＋ Nova conversa", on_click=nova, width="stretch", type="primary")
+        st.caption("CONVERSAS")
+        for c in sorted(ss.conversas.values(), key=lambda c: -c["criada"]):
+            atual = c["id"] == conv["id"]
+            st.button(("▸ " if atual else "") + c["titulo"], key=f"conv-{c['id']}", on_click=abrir,
+                      args=(c["id"],), width="stretch", type="tertiary")
+        if conv["msgs"]:
+            st.button("🗑️ Apagar esta conversa", on_click=apagar, args=(conv["id"],), type="tertiary")
+        usar_dados = st.toggle(f"Usar os números de {PROD['nome']}", value=True, key="chat_usar_dados")
+        st.caption("🟢 IA ligada" if chave else "⚪ Modo sem IA (ative a chave para respostas livres)")
+
+    st.markdown(visual.chat_css(), unsafe_allow_html=True)
+    pendente = ss.pop("chat_pendente", None)
+
+    if not conv["msgs"] and not pendente:
+        st.markdown(visual.boas_vindas_html(chat.saudacao()), unsafe_allow_html=True)
+        cols = st.columns(2)
+        for k, (ic, tit, perg) in enumerate(chat.SUGESTOES):
+            with cols[k % 2]:
+                if st.button(f"{ic} **{tit}**  \n{perg}", key=f"sug-{k}", width="stretch"):
+                    ss.chat_pendente = {"texto": perg, "anexos": []}
+                    st.rerun()
+
+    for k, m in enumerate(conv["msgs"]):
+        with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else None):
+            for a in m.get("anexos", []):
+                st.caption(f"📎 {a['nome']}")
             st.markdown(m["content"])
-    pergunta = st.chat_input("Pergunte sobre crédito, caixa, riscos ou mercado...") or escolhida
-    if st.button("🧹 Nova conversa"):
-        ss.pop("chat", None)
-        st.rerun()
-    if not pergunta:
+            if m["role"] == "assistant":
+                ultima = k == len(conv["msgs"]) - 1
+                c1, c2, _ = st.columns([1.1, 1.4, 5])
+                with c1:
+                    st.feedback("thumbs", key=f"fb-{conv['id']}-{k}")
+                if ultima and c2.button("🔄 Refazer", key=f"refazer-{conv['id']}-{k}", type="tertiary"):
+                    conv["msgs"].pop()
+                    ss.chat_pendente = {"refazer": True}
+                    st.rerun()
+
+    entrada = st.chat_input("Pergunte à AgroCredit AI…", key="chat-input",
+                            accept_file="multiple", file_type=chat.TIPOS_ANEXO)
+    if entrada:
+        anexos, erros = [], []
+        for f in (entrada.files or []):
+            try:
+                anexos.append({"nome": f.name, "texto": chat.extrair_anexo(f.name, f.getvalue())})
+            except Exception as e:
+                erros.append(f"{f.name}: {e}")
+        for e in erros:
+            st.warning(f"Não consegui ler {e}")
+        texto = (entrada.text or "").strip() or (
+            "Resuma o anexo e aponte o que importa para crédito." if anexos else "")
+        if texto:
+            pendente = {"texto": texto, "anexos": anexos}
+
+    if not pendente:
+        if conv["msgs"]:
+            st.download_button("⬇️ Baixar conversa", chat.exportar_markdown(conv),
+                               file_name="conversa-agrocredit.md", mime="text/markdown", type="tertiary")
         return
-    ss.chat.append({"role": "user", "content": pergunta})
-    with st.chat_message("user", avatar="🧑‍💼"):
-        st.markdown(pergunta)
+
+    if not pendente.get("refazer"):
+        msg = {"role": "user", "content": pendente["texto"], "anexos": pendente.get("anexos", [])}
+        conv["msgs"].append(msg)
+        if conv["titulo"] == "Nova conversa":
+            conv["titulo"] = chat.titulo_de(msg["content"])
+        with st.chat_message("user"):
+            for a in msg["anexos"]:
+                st.caption(f"📎 {a['nome']}")
+            st.markdown(msg["content"])
+    ultima_user = next(m for m in reversed(conv["msgs"]) if m["role"] == "user")
+
     with st.chat_message("assistant", avatar="🌾"):
-        perguntas = sum(1 for m in ss.chat if m["role"] == "user")
+        perguntas = sum(1 for c in ss.conversas.values() for m in c["msgs"] if m["role"] == "user")
+        prod = PROD if usar_dados else None
+        analise = ANALISE if usar_dados else None
+        resposta = None
         if chave and perguntas <= assistente.LIMITE_PERGUNTAS:
             try:
-                ctx = assistente.montar_contexto(PROD, PRECOS, ANALISE)
-                resposta = st.write_stream(assistente.responder_ia(ss.chat, ctx, chave))
+                ctx = assistente.montar_contexto(prod, PRECOS, analise) if prod else "Sem produtor selecionado."
+                resposta = st.write_stream(assistente.responder_ia(chat.historico_para_ia(conv["msgs"]), ctx, chave))
             except Exception:
-                resposta = assistente.responder_offline(pergunta, PROD, PRECOS, ANALISE)
-                st.markdown(resposta)
-        else:
-            resposta = assistente.responder_offline(pergunta, PROD, PRECOS, ANALISE)
-            st.markdown(resposta)
-    ss.chat.append({"role": "assistant", "content": resposta})
+                resposta = None
+        if not resposta:
+            texto = chat.resposta_offline(ultima_user["content"], prod, PRECOS, analise, ultima_user.get("anexos"))
+            resposta = st.write_stream(chat.digitar(texto))
+    conv["msgs"].append({"role": "assistant", "content": resposta})
+    st.rerun()
 
 
 def tela_whatsapp():
@@ -588,6 +658,6 @@ def tela_carteira():
 TELAS = {MODULOS[0]: tela_inicio, MODULOS[1]: tela_analise, MODULOS[2]: tela_simulador, MODULOS[3]: tela_expansao,
          MODULOS[4]: tela_mercado, MODULOS[5]: tela_assistente, MODULOS[6]: tela_whatsapp, MODULOS[7]: tela_carteira}
 
-if ss.modulo != MODULOS[0]:
+if ss.modulo not in (MODULOS[0], MODULOS[5]):
     st.markdown(visual.titulo_html(ss.modulo), unsafe_allow_html=True)
 TELAS[ss.modulo]()
