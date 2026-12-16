@@ -27,7 +27,13 @@ PALETAS = {
     },
 }
 
-FUNDOS = list(PALETAS) + ["Sem fundo"]
+# Foto gratuita (Licenca Unsplash) de Werner Sevenster:
+# https://unsplash.com/pt-br/fotografias/estrada-entre-cercas-de-madeira-marrom-JuP0ZG0UNi0
+FOTO_FAZENDA = "Foto da fazenda"
+FOTO_URL = "https://images.unsplash.com/photo-1451440063999-77a8b2960d2b?w=2400&q=80"
+FOTO_CREDITO = "Foto de fundo: Werner Sevenster / Unsplash"
+
+FUNDOS = [FOTO_FAZENDA] + list(PALETAS) + ["Sem fundo"]
 
 
 def _vaca(x: float, y: float, s: float = 1.0, virada: bool = False) -> str:
@@ -104,12 +110,16 @@ def svg_fazenda(nome: str) -> str:
 
 def css_fundo(nome: str) -> str:
     """CSS que coloca o desenho atras do painel e deixa o conteudo legivel."""
-    if nome not in PALETAS:
+    if nome == FOTO_FAZENDA:
+        imagem = f'url("{FOTO_URL}")'
+    elif nome in PALETAS:
+        b64 = base64.b64encode(svg_fazenda(nome).encode("utf-8")).decode("ascii")
+        imagem = f'url("data:image/svg+xml;base64,{b64}")'
+    else:
         return ""
-    b64 = base64.b64encode(svg_fazenda(nome).encode("utf-8")).decode("ascii")
     return f"""<style>
 [data-testid="stAppViewContainer"], .stApp {{
-  background-image: url("data:image/svg+xml;base64,{b64}");
+  background-image: {imagem};
   background-size: cover; background-position: center bottom; background-attachment: fixed;
 }}
 [data-testid="stHeader"] {{ background: transparent; }}
@@ -128,3 +138,5 @@ def aplicar_fundo(st, nome: str) -> None:
     css = css_fundo(nome)
     if css:
         st.markdown(css, unsafe_allow_html=True)
+    if nome == FOTO_FAZENDA:
+        st.sidebar.caption(FOTO_CREDITO)
