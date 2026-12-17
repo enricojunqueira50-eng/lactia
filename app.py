@@ -8,7 +8,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agrocredit import (AVISO_DECISAO, agroscore, assistente, broker, chat, dossie, expansao, financas, mercado,
+from agrocredit import (AVISO_DECISAO, agroscore, assistente, broker, chat, dossie, expansao, fazenda, financas, mercado,
                         painel, riscos, simulador, visual, whatsapp)
 from agrocredit.formato import brl, numero, pct, vezes
 from agrocredit.produtores import ATIVIDADES, Carteira, novo_produtor
@@ -142,6 +142,7 @@ ATALHOS = {
     "✂️ Reduzir meus custos": ("chat", "Onde dá para reduzir custos e melhorar a margem desta fazenda?"),
     "🧮 Simular um financiamento": ("simulador", None),
     "📄 Analisar um documento": ("chat", None),
+    "🌾 Dúvida da fazenda": ("fazenda", None),
     "🤝 Ser broker agro": ("broker", None),
 }
 
@@ -244,6 +245,7 @@ def tela_inicio():
         ("📈", "Mercado agropecuário", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", "mercado"),
         ("🤝", "Broker Agro", "Anote quem vende e quem compra, veja seu ganho e escreva sua proposta.", "broker"),
         ("🤖", "Assistente IA", "Pergunte o que quiser e envie PDF ou planilhas para análise.", "chat"),
+        ("🌾", "Dúvidas da fazenda", "Lavoura, gado, pasto, solo, pragas, máquinas: pergunte o que quiser do campo.", "fazenda"),
         ("💬", "WhatsApp", "Veja como o produtor consulta e simula pelo celular.", "whatsapp"),
     ]
     cols = st.columns(2)
@@ -665,6 +667,106 @@ def tela_assistente():
     st.rerun()
 
 
+# ---------------------------------------------------------------- Dúvidas da fazenda
+def _fz_perguntar(texto: str) -> None:
+    ss.fz_pendente = texto
+
+
+def _fz_resposta_base(pergunta: str) -> tuple[str, list[str]]:
+    achado = fazenda.responder(pergunta)
+    if achado["titulo"]:
+        return (f"{achado['resposta']}\n\n_📚 Tema: {achado['titulo']}. {fazenda.AVISO}_", achado["parecidos"])
+    areas = " · ".join(f"{ic} {nome}" for ic, nome in fazenda.CATEGORIAS.values())
+    return ("Ainda não tenho uma resposta pronta para essa pergunta. 🤔\n\n"
+            "**Tente assim:**\n"
+            "- Use palavras simples do assunto, por exemplo: *\"vaca mancando\"*, *\"buva na soja\"*, "
+            "*\"pasto degradado\"*.\n"
+            "- Ou escolha uma área acima e toque numa pergunta pronta.\n\n"
+            f"**Assuntos que eu já sei:** {areas}.\n\n"
+            "_Com a IA completa ligada no site, eu respondo qualquer pergunta do campo, do jeito que você escrever._", [])
+
+
+def tela_fazenda():
+    """Pergunte qualquer coisa da fazenda: IA completa quando ligada, base de temas do campo quando não."""
+    chave = assistente.chave_api(st.secrets if hasattr(st, "secrets") else None)
+    ss.setdefault("fz_msgs", [])
+    msgs = ss.fz_msgs
+    st.markdown(visual.chat_css(), unsafe_allow_html=True)
+    st.markdown(visual.titulo_html(
+        "🌾 Dúvidas da fazenda",
+        "Pergunte o que quiser sobre lavoura, gado, pasto, solo, pragas, máquinas, água, gestão e documentos."),
+        unsafe_allow_html=True)
+    st.caption("🟢 IA completa ligada: pergunte do seu jeito." if chave else
+               f"⚪ Modo básico: respondo com a base de {len(fazenda.TEMAS)} temas do campo. "
+               "Com a IA completa ligada no site, respondo qualquer pergunta.")
+
+    pendente = ss.pop("fz_pendente", None)
+
+    with st.container(key="ac_fz_areas"):
+        nomes = {f"{ic} {nome}": cat for cat, (ic, nome) in fazenda.CATEGORIAS.items()}
+        escolha = st.pills("Escolha uma área", list(nomes), key="fz_cat",
+                           help="Toque numa área para ver perguntas prontas.")
+        if escolha:
+            temas = fazenda.por_categoria()[nomes[escolha]]
+            with st.container(key="ac_sugestoes"):
+                cols = st.columns(2)
+                for k, t in enumerate(temas):
+                    perg = fazenda.TEMAS[t]["perguntas"][0]
+                    cols[k % 2].button(f"**{t}**  \n{perg}", key=f"fz-sug-{t}", width="stretch",
+                                       on_click=_fz_perguntar, args=(perg,))
+
+    for k, m in enumerate(msgs):
+        with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else None):
+            st.markdown(m["content"])
+            if m["role"] == "assistant" and m.get("parecidos") and k == len(msgs) - 1 and not pendente:
+                st.caption("Temas parecidos:")
+                cols = st.columns(len(m["parecidos"]))
+                for j, t in enumerate(m["parecidos"]):
+                    cols[j].button(t, key=f"fz-par-{k}-{j}", type="secondary", width="stretch",
+                                   on_click=_fz_perguntar, args=(fazenda.TEMAS[t]["perguntas"][0],))
+
+    entrada = st.chat_input("Pergunte qualquer coisa da fazenda…", key="fz_input")
+    if entrada:
+        pendente = entrada.strip() or None
+
+    if not pendente:
+        if msgs:
+            c1, c2, _ = st.columns([1.3, 1.6, 4])
+            c1.button("🧹 Nova conversa", type="tertiary", on_click=lambda: ss.update(fz_msgs=[]))
+            texto = "\n\n".join(f"**{'Você' if m['role'] == 'user' else 'AgroCredit AI'}:** {m['content']}"
+                                  for m in msgs)
+            c2.download_button("⬇️ Baixar conversa", texto, file_name="duvidas-da-fazenda.md",
+                               mime="text/markdown", type="tertiary")
+        with st.expander(f"📚 Todos os temas ({len(fazenda.TEMAS)})"):
+            rotulos = {f"{fazenda.CATEGORIAS[d['cat']][0]} {t}": t
+                       for cat in fazenda.CATEGORIAS for t, d in fazenda.TEMAS.items() if d["cat"] == cat}
+            tema = st.selectbox("Escolha um tema para ler", list(rotulos), index=None,
+                                placeholder="Procure um tema…", key="fz_tema")
+            if tema:
+                t = rotulos[tema]
+                st.markdown(fazenda.TEMAS[t]["resposta"])
+                st.caption(fazenda.AVISO)
+        return
+
+    msgs.append({"role": "user", "content": pendente})
+    with st.chat_message("user"):
+        st.markdown(pendente)
+    with st.chat_message("assistant", avatar="🌾"):
+        resposta, parecidos = None, []
+        perguntas = sum(1 for m in msgs if m["role"] == "user")
+        if chave and perguntas <= assistente.LIMITE_PERGUNTAS:
+            try:
+                resposta = st.write_stream(assistente.responder_ia(
+                    chat.historico_para_ia(msgs), "", chave, sistema_base=fazenda.SISTEMA_FAZENDA))
+            except Exception:
+                resposta = None
+        if not resposta:
+            texto, parecidos = _fz_resposta_base(pendente)
+            resposta = st.write_stream(chat.digitar(texto))
+    msgs.append({"role": "assistant", "content": resposta, "parecidos": parecidos})
+    st.rerun()
+
+
 def tela_whatsapp():
     seletor_produtor("Você está no celular de")
     if "wa" not in ss or ss.get("wa_produtor") != PROD["id"]:
@@ -1001,6 +1103,7 @@ def _pagina(funcao, titulo, icone, url, descricao="", default=False, cotacoes=Tr
 P = {
     "inicio": _pagina(tela_inicio, "Visão geral", ":material/space_dashboard:", "visao-geral", default=True),
     "chat": _pagina(tela_assistente, "Assistente IA", ":material/forum:", "assistente", cotacoes=False),
+    "fazenda": _pagina(tela_fazenda, "Dúvidas da fazenda", ":material/grass:", "duvidas-da-fazenda", cotacoes=False),
     "analise": _pagina(tela_analise, "Análise de crédito", ":material/fact_check:", "analise",
                        "AgroScore, fluxo de caixa, dívidas e cenários do produtor, com dossiê em PDF para o comitê."),
     "simulador": _pagina(tela_simulador, "Simulador de crédito", ":material/calculate:", "simulador",
@@ -1018,7 +1121,7 @@ P = {
                         "Simulação: veja como o produtor consulta, simula e lança despesas pelo celular."),
 }
 SECOES = {
-    "Principal": ["inicio", "chat"],
+    "Principal": ["inicio", "chat", "fazenda"],
     "Financeiro": ["analise", "simulador", "investimento"],
     "Agronegócio": ["mercado", "broker", "produtores"],
     "Suporte": ["whatsapp"],
@@ -1077,6 +1180,6 @@ if not ss.get("tutorial_visto") and (pagina_atual.url_path == P["inicio"].url_pa
 pagina_atual.run()
 
 # Botão flutuante para perguntar à IA de qualquer página
-if pagina_atual.url_path != P["chat"].url_path:
+if pagina_atual.url_path not in (P["chat"].url_path, P["fazenda"].url_path):
     with st.container(key="ac_fab"):
         st.page_link(P["chat"], label="Pergunte à IA", icon="💬")
