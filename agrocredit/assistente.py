@@ -141,12 +141,13 @@ def chave_api(segredos=None) -> str | None:
     return chave
 
 
-def responder_ia(historico: list[dict], contexto: str, chave: str, modelo: str = MODELO_PADRAO, cliente=None):
-    """Gera a resposta do Claude aos poucos (streaming)."""
+def responder_ia(historico: list[dict], contexto: str, chave: str, modelo: str = MODELO_PADRAO, cliente=None,
+                 sistema_base: str | None = None):
+    """Gera a resposta do Claude aos poucos (streaming). `sistema_base` troca a personalidade (ex.: consultor do campo)."""
     if cliente is None:
         import anthropic
         cliente = anthropic.Anthropic(api_key=chave)
-    sistema = SISTEMA + "\n\nDADOS DO PRODUTOR (atualizados agora):\n" + contexto
+    sistema = (sistema_base or SISTEMA) + ("\n\nDADOS DO PRODUTOR (atualizados agora):\n" + contexto if contexto else "")
     mensagens = [{"role": m["role"], "content": m["content"]} for m in historico[-20:]]
     with cliente.messages.stream(model=modelo, max_tokens=MAX_TOKENS, system=sistema,
                                  messages=mensagens) as stream:

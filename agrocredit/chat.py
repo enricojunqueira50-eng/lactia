@@ -120,14 +120,12 @@ def resposta_offline(pergunta: str, prod, precos, analise, anexos: list[dict] | 
     if "modo sem IA" not in base:
         resposta = base
     else:
-        try:
-            from lactia import conhecimento
-            achado = conhecimento.buscar(pergunta)
-        except Exception:
-            achado = None
-        if achado:
-            tema, texto = achado
-            resposta = f"{texto}\n\n_📚 Tema: {tema}_"
+        from . import fazenda
+        achado = fazenda.responder(pergunta)
+        if achado["titulo"]:
+            resposta = f"{achado['resposta']}\n\n_📚 Tema: {achado['titulo']}_"
+            if achado["parecidos"]:
+                resposta += "\n\n_Veja também: " + " · ".join(achado["parecidos"]) + "_"
         else:
             resposta = base
     if anexos:
