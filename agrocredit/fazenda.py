@@ -356,6 +356,34 @@ TEMAS_NOVOS = {
             "- Ande pelos pastos, arranque e isole as áreas com planta tóxica.\n"
             "- Morte súbita de vários animais: chame o veterinário para investigar (pode ser planta, raiva, clostridiose).")},
 
+    "Manejo no curral (sem estresse)": {"cat": "sanidade", "chaves": ["curral", "manejo no curral", "manejo racional", "bem estar animal", "bem-estar", "gado bravo", "tronco", "brete", "embarque"],
+        "perguntas": ["Como fazer o manejo do gado no curral sem estresse?", "Como acalmar gado bravo no curral?"],
+        "resposta": ("**Manejo calmo no curral** = menos acidente, menos hematoma na carcaça e mais produção.\n\n"
+            "- **Sem grito, choque, pau ou cachorro**: use a bandeira e o posicionamento (o boi anda para frente quando você "
+            "passa do **ponto de equilíbrio**, na altura da paleta).\n"
+            "- Trabalhe com **lotes pequenos** e não force: o gado segue o primeiro animal.\n"
+            "- Curral **sem sombras listradas, poças ou objetos soltos** no caminho (o boi para quando estranha).\n"
+            "- Contenção firme e rápida no **tronco**; solte logo depois do manejo.\n"
+            "- Faça manejos nas horas frescas e com água por perto.\n"
+            "- Anote cada manejo (pesagem, vacina) para não repetir trabalho: use a página **Meu curral**.")},
+    "Estrutura do curral": {"cat": "corte", "chaves": ["estrutura do curral", "construir curral", "fazer um curral", "seringa", "balanca no curral", "embarcadouro", "cerca do curral"],
+        "perguntas": ["Como construir um curral funcional?"],
+        "resposta": ("Um **curral bem desenhado** faz o serviço render e machuca menos gente e animal.\n\n"
+            "- Partes principais: **currais de espera**, **seringa** (afunila o gado), **tronco coletivo**, **brete/tronco de "
+            "contenção**, **balança**, **apartadores** e **embarcadouro**.\n"
+            "- Seringa e tronco com **paredes fechadas** (o gado não vê o que assusta do lado de fora).\n"
+            "- Corredores **curvos** funcionam melhor que retos (o gado acha que está voltando).\n"
+            "- Piso firme e antiderrapante, com caimento para escoar a água; sombra e bebedouro nos currais de espera.\n"
+            "- Tamanho conforme o rebanho: peça um projeto ao técnico (Emater, Senar ou empresa de currais).")},
+    "Identificação, brinco e GTA": {"cat": "sanidade", "chaves": ["brinco", "identificacao", "rastreabilidade", "sisbov", "gta", "guia de transito", "marcacao", "transportar gado", "mover gado"],
+        "perguntas": ["Preciso de GTA para levar o gado?", "Como identificar os animais?"],
+        "resposta": ("**Identificar os animais** é a base de qualquer controle (peso, vacina, reprodução).\n\n"
+            "- Use **brinco** numerado (visual e, se quiser, eletrônico); anote cada animal na página **Meu curral**.\n"
+            "- Para **mover animais** (venda, leilão, abate, outra fazenda) é preciso a **GTA (Guia de Trânsito Animal)**, "
+            "emitida pela defesa agropecuária do estado, com as vacinas obrigatórias em dia.\n"
+            "- Mantenha o **cadastro do rebanho** atualizado no órgão de defesa do seu estado.\n"
+            "- Rastreabilidade (como o Sisbov e programas estaduais) pode ser exigida para alguns mercados de exportação.")},
+
     # ------------------------------------------------------------------ Outras criações
     "Ovinos e caprinos": {"cat": "animais", "chaves": ["ovelha", "ovino", "carneiro", "cabra", "caprino", "bode", "cordeiro", "verminose de ovelha", "famacha"],
         "perguntas": ["Como começar criação de ovelhas?", "Como controlar verme em ovelha?"],
