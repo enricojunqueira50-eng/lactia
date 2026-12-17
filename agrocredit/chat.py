@@ -82,6 +82,21 @@ def historico_para_ia(msgs: list[dict]) -> list[dict]:
             for m in msgs]
 
 
+BROKER_TEXTO = """**Broker Agro: como funciona**
+
+O broker é quem **conecta quem vende e quem compra** no agro (grãos, leite, boi, café, açúcar, fertilizantes)
+e ganha uma **comissão combinada** por negócio fechado. Não precisa ter fazenda nem estoque.
+
+**Passo a passo**
+1. Ache o negócio: quem tem produto para vender e quem quer comprar (volume, região, preço).
+2. Calcule: valor do lote, sua comissão, frete e quanto sobra para o produtor.
+3. Confira o risco: o vendedor vai entregar? O comprador vai pagar? (o AgroScore ajuda aqui)
+4. Feche por escrito: contrato, qualidade/classificação, frete, prazo, garantias (ex.: CPR), nota fiscal e a sua comissão.
+
+👉 Na página **Broker Agro** do site a IA já cruza a carteira com compradores, mostra a nota de cada encaixe
+e monta a proposta pronta para mandar no WhatsApp. Nenhum ganho é garantido: depende dos negócios que você fechar."""
+
+
 def _precos_texto(precos: dict) -> str:
     from .mercado import REFERENCIAS
     linhas = [f"- **{v['nome']}:** R$ {precos.get(k, v['preco']):.2f} {v['unidade'].replace('R$/', 'por ')} "
@@ -93,6 +108,8 @@ def _precos_texto(precos: dict) -> str:
 def resposta_offline(pergunta: str, prod, precos, analise, anexos: list[dict] | None = None) -> str:
     """Resposta sem IA: regras de crédito, depois a base de temas do campo."""
     q = assistente._norm(pergunta)
+    if re.search(r"broker|corretag|corretor|intermedia", q):
+        return BROKER_TEXTO
     if re.search(r"(preco|cotac|mercado)", q) and not re.search(r"cair|queda|caiu|baix", q):
         return _precos_texto(precos)
     base = (assistente.responder_offline(pergunta, prod, precos, analise) if prod else

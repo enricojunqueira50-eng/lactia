@@ -296,6 +296,17 @@ h2, h3 {{ color: var(--ac-titulo) !important; letter-spacing: -.015em; }}
 .ac-pergunte {{ font-family: 'Manrope', sans-serif; font-weight: 800; font-size: 1.35rem; color: var(--ac-titulo); margin: .4rem 0 .1rem; }}
 .ac-pergunte + p, .ac-sub {{ color: var(--ac-suave); margin: 0 0 .5rem; }}
 
+/* ---------- Broker Agro ---------- */
+.ac-passos {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: .7rem; margin: 0 0 1rem; }}
+.ac-passo {{ background: var(--ac-card); border: 1px solid var(--ac-borda); border-radius: 16px; padding: .85rem 1rem;
+  box-shadow: var(--ac-sombra); }}
+.ac-passo span {{ font-size: 1.35rem; }}
+.ac-passo b {{ display: block; font-family: 'Manrope', sans-serif; font-size: 1.08rem; color: var(--ac-titulo); margin: .2rem 0 .1rem; }}
+.ac-passo p {{ margin: 0; color: var(--ac-suave); font-size: .95rem; line-height: 1.45; }}
+.ac-nota {{ text-align: center; border: 3px solid var(--cor); border-radius: 14px; padding: .35rem .2rem; margin-bottom: .45rem; }}
+.ac-nota strong {{ display: block; font-size: 1.6rem; font-weight: 800; color: var(--cor); line-height: 1.1; }}
+.ac-nota small {{ color: var(--ac-suave); font-size: .78rem; }}
+
 /* ---------- botão flutuante "Pergunte à IA" ---------- */
 .st-key-ac_fab {{ position: fixed !important; right: 22px; bottom: 22px; z-index: 1000; width: auto !important; }}
 .st-key-ac_fab [data-testid="stPageLink-NavLink"] {{ background: linear-gradient(135deg, #2b8a5d, #102E25); border-radius: 999px;
@@ -384,6 +395,19 @@ def numeros_html(itens: list[tuple]) -> str:
                  f'data-dica="{escape(dica)}">?</span>') if dica else ""
         blocos.append(f'<div class="ac-num"><strong>{escape(v)}</strong><span>{escape(r)}{extra}</span></div>')
     return f'<div class="ac-nums">{"".join(blocos)}</div>'
+
+
+def passos_html(passos: list[tuple[str, str, str]]) -> str:
+    """Faixa de passos lado a lado (ícone, título, texto)."""
+    blocos = "".join(f'<div class="ac-passo"><span>{escape(ic)}</span><b>{escape(t)}</b><p>{escape(x)}</p></div>'
+                     for ic, t, x in passos)
+    return f'<div class="ac-passos">{blocos}</div>'
+
+
+def nota_html(nota: int) -> str:
+    """Selo redondo com a nota de encaixe (0 a 100)."""
+    cor = "#1f7a4c" if nota >= 75 else ("#9a6b07" if nota >= 55 else "#b4521f")
+    return (f'<div class="ac-nota" style="--cor:{cor}"><strong>{int(nota)}</strong><small>de 100</small></div>')
 
 
 def insight_html(titulo: str, frases: list[str]) -> str:
