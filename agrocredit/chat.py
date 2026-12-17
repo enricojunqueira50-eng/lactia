@@ -93,8 +93,9 @@ e ganha uma **comissão combinada** por negócio fechado. Não precisa ter fazen
 3. Confira o risco: o vendedor vai entregar? O comprador vai pagar? (o AgroScore ajuda aqui)
 4. Feche por escrito: contrato, qualidade/classificação, frete, prazo, garantias (ex.: CPR), nota fiscal e a sua comissão.
 
-👉 Na página **Broker Agro** do site a IA já cruza a carteira com compradores, mostra a nota de cada encaixe
-e monta a proposta pronta para mandar no WhatsApp. Nenhum ganho é garantido: depende dos negócios que você fechar."""
+👉 Na página **Broker Agro** do site você anota, do seu jeito, quem vende e quem compra; o sistema cruza
+os dois, calcula sua comissão e seu ganho, e você escreve a sua proposta e manda pelo WhatsApp.
+Nenhum ganho é garantido: depende dos negócios que você fechar."""
 
 
 def _precos_texto(precos: dict) -> str:

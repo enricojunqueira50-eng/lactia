@@ -1,194 +1,266 @@
-"""Broker Agro: a mesa de negócios da AgroCredit AI.
+"""Broker Agro: a mesa de negócios do corretor do agro, do jeito de quem usa.
 
-Ideia: o broker (corretor) conecta quem vende e quem compra no agro - grãos, leite, boi,
-café, açúcar, fertilizantes - sem comprar fazenda e sem manter estoque. Ganha uma comissão
-combinada por negócio fechado.
-
-O que a AgroCredit acrescenta a isso é o que nenhum corretor tem na mão: o RISCO de cada
-lado. Cada oferta vem com o AgroScore do produtor (vai entregar?), e cada negócio passa por
-um checklist de "negócio seguro" antes de virar proposta.
-
-Compradores da demonstração são FICTÍCIOS. Preços ofertados na demonstração são calculados
-a partir do preço de referência (Cepea/Esalq) só para mostrar o funcionamento.
+O broker conecta quem vende e quem compra (grãos, leite, boi, café, açúcar, fertilizantes,
+máquinas... o que for) e ganha comissão ou a diferença de preço. Aqui nada vem pronto:
+a pessoa preenche as próprias tabelas, o sistema cruza e calcula, e a proposta é escrita por ela.
 """
 
 from __future__ import annotations
 
+import io
+import math
+import re
+import unicodedata
 from urllib.parse import quote
 
-from . import agroscore
+import pandas as pd
+
 from .formato import brl, numero
-from .produtores import SAZONALIDADE
 
-MESES = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"]
-
-# Produtos que o broker pode negociar. Os 4 primeiros têm preço de referência no sistema;
-# os demais o usuário informa o preço combinado.
-PRODUTOS_BROKER = {
-    "soja": {"nome": "Soja", "unidade": "sc", "unidade_longa": "sacas de 60 kg"},
-    "milho": {"nome": "Milho", "unidade": "sc", "unidade_longa": "sacas de 60 kg"},
-    "leite": {"nome": "Leite", "unidade": "L", "unidade_longa": "litros"},
-    "boi": {"nome": "Boi gordo", "unidade": "@", "unidade_longa": "arrobas"},
-    "cafe": {"nome": "Café", "unidade": "sc", "unidade_longa": "sacas de 60 kg"},
-    "acucar": {"nome": "Açúcar", "unidade": "sc", "unidade_longa": "sacas de 50 kg"},
-    "fertilizante": {"nome": "Fertilizantes", "unidade": "t", "unidade_longa": "toneladas"},
-}
-
-REGIOES = {
-    "Norte": {"AC", "AP", "AM", "PA", "RO", "RR", "TO"},
-    "Nordeste": {"AL", "BA", "CE", "MA", "PB", "PE", "PI", "RN", "SE"},
-    "Centro-Oeste": {"DF", "GO", "MT", "MS"},
-    "Sudeste": {"ES", "MG", "RJ", "SP"},
-    "Sul": {"PR", "RS", "SC"},
-}
-
-# Compradores fictícios da demonstração (premio = quanto pagam acima/abaixo da referência).
-COMPRADORES_DEMO = [
-    {"id": "C01", "nome": "Trading Cerrado Grãos", "uf": "GO", "produto": "soja", "volume": 60_000,
-     "premio": 0.012, "prazo_pagamento_dias": 30, "tipo": "Trading"},
-    {"id": "C02", "nome": "Cooperativa Sul Grãos", "uf": "PR", "produto": "milho", "volume": 40_000,
-     "premio": 0.005, "prazo_pagamento_dias": 15, "tipo": "Cooperativa"},
-    {"id": "C03", "nome": "Laticínio Serra Leite", "uf": "MG", "produto": "leite", "volume": 3_000_000,
-     "premio": 0.02, "prazo_pagamento_dias": 30, "tipo": "Laticínio"},
-    {"id": "C04", "nome": "Frigorífico Vale do Boi", "uf": "MT", "produto": "boi", "volume": 15_000,
-     "premio": -0.005, "prazo_pagamento_dias": 7, "tipo": "Frigorífico"},
-    {"id": "C05", "nome": "Laticínio Planalto Sul", "uf": "SC", "produto": "leite", "volume": 1_200_000,
-     "premio": 0.01, "prazo_pagamento_dias": 45, "tipo": "Laticínio"},
-    {"id": "C06", "nome": "Exportadora Porto Grãos", "uf": "MT", "produto": "milho", "volume": 120_000,
-     "premio": 0.0, "prazo_pagamento_dias": 30, "tipo": "Exportadora"},
+COL_OFERTAS = ["Vendedor", "Produto", "Quantidade", "Unidade", "Preço pedido (R$/un)", "Local", "Disponível em",
+               "Observações"]
+COL_PROCURAS = ["Comprador", "Produto", "Quantidade", "Unidade", "Preço que paga (R$/un)", "Local", "Pagamento",
+                "Observações"]
+COL_NEGOCIOS = ["Produto", "Vendedor", "Comprador", "Quantidade", "Unidade", "Preço de compra (R$/un)",
+                "Preço de venda (R$/un)", "Comissão (%)", "Frete (R$/un)", "Entrega", "Pagamento", "Status"]
+COL_CHECKLIST = ["Feito", "Item"]
+STATUS = ["Negociando", "Proposta enviada", "Fechado", "Perdido"]
+CHECKLIST_PADRAO = [
+    "Contrato por escrito (volume, preço, prazo e multa)",
+    "Qualidade e classificação combinadas",
+    "Frete: quem paga e onde entrega",
+    "Prazo e forma de pagamento",
+    "Garantia para o caso de não entregar ou não pagar",
+    "Nota fiscal e documentos em dia",
+    "Minha comissão combinada por escrito",
+    "Consulta de restrições do comprador e do vendedor",
 ]
-
-CHECKLIST = [
-    ("contrato", "Contrato de compra e venda por escrito (volume, preço, prazo e multa)"),
-    ("qualidade", "Qualidade e classificação combinadas (umidade, impurezas, padrão do produto)"),
-    ("frete", "Frete definido: quem paga e onde entrega (na fazenda ou no destino)"),
-    ("pagamento", "Prazo e forma de pagamento acertados"),
-    ("garantia", "Garantia para o caso de não entregar ou não pagar (ex.: CPR, aval, seguro)"),
-    ("documentos", "Nota fiscal do produtor e documentos em dia"),
-    ("comissao", "Sua comissão de broker combinada por escrito com quem vai pagar"),
-    ("restricao", "Consulta de restrições do comprador e do vendedor"),
-]
+ABAS_EXCEL = {"ofertas": "Quem vende", "procuras": "Quem compra", "negocios": "Negócios", "checklist": "Checklist"}
+COLUNAS = {"ofertas": COL_OFERTAS, "procuras": COL_PROCURAS, "negocios": COL_NEGOCIOS, "checklist": COL_CHECKLIST}
 
 
-def regiao(uf: str) -> str | None:
-    uf = (uf or "").upper()
-    return next((r for r, ufs in REGIOES.items() if uf in ufs), None)
+# ---------------------------------------------------------------- tabelas
+# Todas as células são texto livre: a pessoa escreve "1.000", "120,50", "R$ 3.000" ou "2%" e o sistema entende.
+def tabela_vazia(colunas: list[str], linhas: int = 3) -> pd.DataFrame:
+    """Tabela com algumas linhas em branco, pronta para preencher."""
+    dados = {}
+    for c in colunas:
+        if c == "Feito":
+            dados[c] = [False] * linhas
+        elif c == "Status":
+            dados[c] = [STATUS[0]] * linhas
+        else:
+            dados[c] = [""] * linhas
+    return pd.DataFrame(dados)
 
 
-def janela_de_venda(produto: str) -> str:
-    """Meses em que o produto costuma estar disponível (pela sazonalidade da produção)."""
-    saz = SAZONALIDADE.get(produto)
-    if not saz:
-        return "o ano todo"
-    if min(saz) > 0 and max(saz) / max(min(saz), 1e-9) < 1.6:
-        return "o ano todo"
-    picos = [i for i, v in enumerate(saz) if v >= max(saz) * 0.5]
-    if not picos or len(picos) == 12:
-        return "o ano todo"
-    return f"{MESES[picos[0]]} a {MESES[picos[-1]]}"
+def checklist_inicial() -> pd.DataFrame:
+    return pd.DataFrame({"Feito": [False] * len(CHECKLIST_PADRAO), "Item": CHECKLIST_PADRAO})
 
 
-def ofertas_da_carteira(produtores: list[dict], precos: dict) -> list[dict]:
-    """Cada produto produzido vira uma oferta de venda, com o risco do vendedor."""
-    ofertas = []
-    for p in produtores:
-        a = agroscore.calcular(p, precos)
-        for item in p.get("producao", []):
-            prod, vol = item["produto"], item.get("volume_anual", 0)
-            if vol <= 0 or prod not in precos:
-                continue
-            ofertas.append({
-                "produtor_id": p["id"], "vendedor": p["nome"], "uf": p.get("uf", ""), "produto": prod,
-                "volume": vol, "preco_ref": precos[prod], "valor_ref": vol * precos[prod],
-                "agroscore": a["score"], "faixa": a["faixa"], "janela": janela_de_venda(prod),
-                "restricao": bool(p.get("pagamentos", {}).get("restricao")),
-            })
-    return ofertas
+def _txt(v) -> str:
+    if v is None or (isinstance(v, float) and math.isnan(v)):
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    if isinstance(v, float):
+        return str(v).replace(".", ",")
+    return str(v).strip()
 
 
-def nota_match(oferta: dict, comprador: dict) -> dict:
-    """Nota de 0 a 100 para o encaixe oferta x comprador, com os motivos."""
-    if oferta["produto"] != comprador["produto"]:
-        return {"nota": 0, "motivos": ["produtos diferentes"]}
-    motivos = []
-    cobertura = min(oferta["volume"], comprador["volume"]) / comprador["volume"]
-    p_volume = 30 * cobertura
-    motivos.append(f"cobre {cobertura * 100:.0f}% do volume que o comprador quer".replace(".", ","))
-    if oferta["uf"].upper() == comprador["uf"].upper():
-        p_regiao, txt = 25, "mesmo estado (frete menor)"
-    elif regiao(oferta["uf"]) and regiao(oferta["uf"]) == regiao(comprador["uf"]):
-        p_regiao, txt = 18, "mesma região"
-    else:
-        p_regiao, txt = 6, "regiões diferentes (frete maior)"
-    motivos.append(txt)
-    p_preco = max(0.0, min(20.0, 10 + comprador["premio"] * 500))
-    motivos.append("paga acima da referência" if comprador["premio"] > 0 else
-                   ("paga a referência" if comprador["premio"] == 0 else "paga abaixo da referência"))
-    p_risco = {"A": 25, "B": 20, "C": 13, "D": 6, "E": 0}.get(oferta["faixa"], 10)
-    motivos.append(f"vendedor faixa {oferta['faixa']} no AgroScore")
-    nota = p_volume + p_regiao + p_preco + p_risco
-    if oferta.get("restricao"):
-        nota *= 0.5
-        motivos.append("⚠️ vendedor com restrição ativa")
-    return {"nota": round(min(nota, 100)), "motivos": motivos}
+def _num(v) -> float:
+    """Lê número escrito do jeito brasileiro ou não: '1.000', '1.234,56', '120,5', 'R$ 3.000', '2%', '600 sc'."""
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return 0.0 if (isinstance(v, float) and math.isnan(v)) else float(v)
+    t = _txt(v)
+    m = re.search(r"-?\d[\d.,]*", t)
+    if not m:
+        return 0.0
+    n = m.group(0).rstrip(".,")
+    if "." in n and "," in n:
+        n = n.replace(".", "").replace(",", ".") if n.rfind(",") > n.rfind(".") else n.replace(",", "")
+    elif "," in n:
+        n = n.replace(".", "").replace(",", ".") if re.fullmatch(r"-?\d{1,3}(,\d{3})+", n) is None else n.replace(",", "")
+    elif re.fullmatch(r"-?\d{1,3}(\.\d{3})+", n):
+        n = n.replace(".", "")
+    try:
+        return float(n)
+    except ValueError:
+        return 0.0
 
 
-def oportunidades(ofertas: list[dict], compradores: list[dict], minimo: int = 1) -> list[dict]:
-    """Todos os pares possíveis, do melhor para o pior."""
+def preenchidas(df: pd.DataFrame, chave: str = "Produto") -> pd.DataFrame:
+    """Só as linhas em que a pessoa escreveu alguma coisa na coluna-chave."""
+    if df is None or not len(df) or chave not in df:
+        return pd.DataFrame(columns=list(df.columns) if df is not None else [])
+    return df[df[chave].map(_txt) != ""].reset_index(drop=True)
+
+
+def com_algo(df: pd.DataFrame) -> pd.DataFrame:
+    """Linhas em que a pessoa escreveu qualquer coisa (para salvar sem perder nada)."""
+    if df is None or not len(df):
+        return pd.DataFrame(columns=list(df.columns) if df is not None else [])
+    textos = [c for c in df.columns if c not in ("Feito", "Status")]
+    return df[df[textos].map(_txt).ne("").any(axis=1)].reset_index(drop=True)
+
+
+def ajustar_colunas(df: pd.DataFrame, colunas: list[str]) -> pd.DataFrame:
+    """Garante as colunas esperadas, todas como texto (útil ao abrir uma planilha salva antes)."""
+    df = df.copy()
+    for c in colunas:
+        if c not in df:
+            df[c] = False if c == "Feito" else ""
+    df = df[colunas].reset_index(drop=True)
+    for c in colunas:
+        if c == "Feito":
+            df[c] = df[c].map(lambda v: (_txt(v).lower() in ("true", "1", "sim", "x", "verdadeiro"))
+                              if isinstance(v, str) else (bool(v) and not (isinstance(v, float) and math.isnan(v))))
+        elif c == "Status":
+            df[c] = df[c].map(lambda v: _txt(v) if _txt(v) in STATUS else STATUS[0])
+        else:
+            df[c] = df[c].map(_txt).astype("object")
+    return df
+
+
+def com_edicoes(base: pd.DataFrame, estado: dict, colunas: list[str]) -> pd.DataFrame:
+    """Aplica o que a pessoa mudou na tabela (linhas editadas, apagadas e novas)."""
+    df = base.copy().reset_index(drop=True)
+    for i, mud in (estado or {}).get("edited_rows", {}).items():
+        for col, val in mud.items():
+            if col in df.columns and int(i) in df.index:
+                df.at[int(i), col] = val
+    apagar = [i for i in (estado or {}).get("deleted_rows", []) if i in df.index]
+    if apagar:
+        df = df.drop(index=apagar)
+    novas = [r for r in (estado or {}).get("added_rows", []) if r]
+    if novas:
+        df = pd.concat([df, pd.DataFrame(novas)], ignore_index=True)
+    return ajustar_colunas(df, colunas)
+
+
+# ---------------------------------------------------------------- cruzamento
+def _norm(texto) -> str:
+    t = unicodedata.normalize("NFKD", _txt(texto).lower())
+    return " ".join("".join(ch for ch in t if not unicodedata.combining(ch)).split())
+
+
+def mesmo_produto(a, b) -> bool:
+    """'Soja', 'soja em grão' e 'SOJA' combinam; 'milho' e 'soja' não."""
+    na, nb = _norm(a), _norm(b)
+    if not na or not nb:
+        return False
+    return na == nb or na in nb or nb in na
+
+
+def encaixes(ofertas: pd.DataFrame, procuras: pd.DataFrame) -> list[dict]:
+    """Cruza quem vende com quem compra pelo nome do produto e mostra a diferença de preço."""
     saida = []
-    for o in ofertas:
-        for c in compradores:
-            m = nota_match(o, c)
-            if m["nota"] < minimo:
+    for _, o in preenchidas(ofertas).iterrows():
+        for _, p in preenchidas(procuras).iterrows():
+            if not mesmo_produto(o["Produto"], p["Produto"]):
                 continue
-            volume = min(o["volume"], c["volume"])
-            preco = o["preco_ref"] * (1 + c["premio"])
-            saida.append({**m, "oferta": o, "comprador": c, "volume": volume, "preco": preco,
-                          "valor": volume * preco})
-    return sorted(saida, key=lambda x: (-x["nota"], -x["valor"]))
+            qo, qp = _num(o["Quantidade"]), _num(p["Quantidade"])
+            qtd = min(qo, qp) if qo and qp else (qo or qp)
+            compra, venda = _num(o["Preço pedido (R$/un)"]), _num(p["Preço que paga (R$/un)"])
+            dif = venda - compra if compra and venda else None
+            uo, up = _txt(o["Unidade"]), _txt(p["Unidade"])
+            saida.append({
+                "produto": _txt(o["Produto"]), "vendedor": _txt(o["Vendedor"]), "comprador": _txt(p["Comprador"]),
+                "quantidade": qtd, "unidade": uo or up, "preco_compra": compra, "preco_venda": venda,
+                "diferenca_un": dif, "diferenca_total": dif * qtd if dif is not None else None,
+                "unidades_ok": not uo or not up or _norm(uo) == _norm(up),
+                "local_venda": _txt(o["Local"]), "local_compra": _txt(p["Local"]),
+                "pagamento": _txt(p["Pagamento"]), "disponivel": _txt(o["Disponível em"]),
+            })
+    return sorted(saida, key=lambda e: -(e["diferenca_total"] or 0))
 
 
-def calcular_negocio(volume: float, preco: float, comissao_pct: float = 0.0, comissao_fixa_unidade: float = 0.0,
-                     frete_unidade: float = 0.0, preco_ref: float | None = None,
-                     comissao_paga_por: str = "comprador") -> dict:
-    """Contas do negócio: valor total, comissão do broker, frete e líquido para o vendedor.
-
-    O frete aqui é descontado do vendedor (entrega no destino). Se a comissão for paga pelo
-    vendedor, ela também sai do líquido dele; se for paga pelo comprador, é somada ao custo dele.
-    """
-    if volume < 0 or preco < 0:
-        raise ValueError("Volume e preço não podem ser negativos.")
-    bruto = volume * preco
-    comissao = bruto * comissao_pct + volume * comissao_fixa_unidade
-    frete = volume * frete_unidade
-    paga_vendedor = comissao_paga_por == "vendedor"
-    r = {"bruto": bruto, "comissao": comissao, "frete": frete,
-         "liquido_vendedor": bruto - frete - (comissao if paga_vendedor else 0.0),
-         "custo_comprador": bruto + (0.0 if paga_vendedor else comissao),
-         "comissao_por_unidade": comissao / volume if volume else 0.0}
-    if preco_ref:
-        r["vs_referencia"] = preco / preco_ref - 1
-    return r
+def encaixe_para_negocio(e: dict) -> dict:
+    def n(v, casas=0):
+        return numero(v, casas) if v else ""
+    return {"Produto": e["produto"], "Vendedor": e["vendedor"], "Comprador": e["comprador"],
+            "Quantidade": n(e["quantidade"]), "Unidade": e["unidade"],
+            "Preço de compra (R$/un)": n(e["preco_compra"], 2), "Preço de venda (R$/un)": n(e["preco_venda"], 2),
+            "Comissão (%)": "", "Frete (R$/un)": "",
+            "Entrega": e["local_compra"] or e["local_venda"], "Pagamento": e["pagamento"], "Status": STATUS[0]}
 
 
-def proposta_texto(produto: str, volume: float, preco: float, uf_origem: str, janela: str = "",
-                   prazo_pagamento_dias: int | None = None, para: str = "") -> str:
-    """Mensagem pronta para mandar pelo WhatsApp (sem nome do produtor: só depois do interesse)."""
-    info = PRODUTOS_BROKER.get(produto, {"nome": produto, "unidade_longa": "unidades", "unidade": ""})
-    linhas = [f"Olá{', ' + para if para else ''}! Tudo bem?",
-              f"Tenho uma oportunidade de *{info['nome']}*:",
-              f"• Volume: {numero(volume)} {info['unidade_longa']}",
-              f"• Preço: R$ {numero(preco, 2)} por {info['unidade']}" if info.get("unidade") else f"• Preço: R$ {numero(preco, 2)}",
-              f"• Origem: {uf_origem}"]
-    if janela:
-        linhas.append(f"• Disponível: {janela}")
-    if prazo_pagamento_dias:
-        linhas.append(f"• Pagamento: {prazo_pagamento_dias} dias")
-    linhas.append(f"• Valor do lote: {brl(volume * preco)}")
-    linhas.append("Tem interesse? Mando os detalhes de qualidade, frete e contrato.")
-    return "\n".join(linhas)
+# ---------------------------------------------------------------- resultado
+def calcular(negocios: pd.DataFrame) -> pd.DataFrame:
+    """Acrescenta as contas: valor do negócio, comissão, margem de revenda e o seu ganho."""
+    df = preenchidas(negocios).copy()
+    if not len(df):
+        return df.assign(**{"Valor do negócio": [], "Sua comissão": [], "Margem de revenda": [], "Seu ganho": []})
+    qtd = df["Quantidade"].map(_num)
+    venda = df["Preço de venda (R$/un)"].map(_num)
+    compra = df["Preço de compra (R$/un)"].map(_num)
+    frete = df["Frete (R$/un)"].map(_num)
+    com = df["Comissão (%)"].map(_num)
+    df["Valor do negócio"] = qtd * venda
+    df["Sua comissão"] = df["Valor do negócio"] * com / 100
+    tem_revenda = (compra > 0) & (venda > 0)
+    df["Margem de revenda"] = ((venda - compra - frete) * qtd).where(tem_revenda, 0.0)
+    df["Seu ganho"] = df["Sua comissão"] + df["Margem de revenda"]
+    df["Status"] = df["Status"].map(lambda s: _txt(s) or STATUS[0])
+    return df
+
+
+def resumo(calc: pd.DataFrame) -> dict:
+    if not len(calc):
+        return {"n": 0, "aberto": 0.0, "fechado": 0.0, "ganho_fechado": 0.0, "ganho_previsto": 0.0, "perdas": 0}
+    fechado = calc["Status"] == "Fechado"
+    aberto = ~calc["Status"].isin(["Fechado", "Perdido"])
+    return {"n": len(calc),
+            "aberto": float(calc.loc[aberto, "Valor do negócio"].sum()),
+            "fechado": float(calc.loc[fechado, "Valor do negócio"].sum()),
+            "ganho_fechado": float(calc.loc[fechado, "Seu ganho"].sum()),
+            "ganho_previsto": float(calc.loc[aberto, "Seu ganho"].sum()),
+            "perdas": int((calc["Seu ganho"] < 0).sum())}
+
+
+# ---------------------------------------------------------------- proposta
+CAMPOS_PROPOSTA = ["Produto", "Quantidade", "Preço", "Valor total", "Entrega", "Pagamento"]
+
+
+def linhas_do_negocio(neg: dict, campos: list[str]) -> str:
+    """Só as informações que a pessoa escolheu, uma por linha, para ela encaixar no texto dela."""
+    un = _txt(neg.get("Unidade"))
+    qtd, preco = _num(neg.get("Quantidade")), _num(neg.get("Preço de venda (R$/un)"))
+    partes = {
+        "Produto": f"Produto: {_txt(neg.get('Produto'))}" if _txt(neg.get("Produto")) else "",
+        "Quantidade": f"Quantidade: {numero(qtd)} {un}".strip() if qtd else "",
+        "Preço": f"Preço: R$ {numero(preco, 2)}" + (f" por {un}" if un else "") if preco else "",
+        "Valor total": f"Valor total: {brl(qtd * preco)}" if qtd and preco else "",
+        "Entrega": f"Entrega: {_txt(neg.get('Entrega'))}" if _txt(neg.get("Entrega")) else "",
+        "Pagamento": f"Pagamento: {_txt(neg.get('Pagamento'))}" if _txt(neg.get("Pagamento")) else "",
+    }
+    return "\n".join(partes[c] for c in campos if partes.get(c))
 
 
 def link_whatsapp(texto: str) -> str:
-    """Abre o WhatsApp com a mensagem pronta; a pessoa escolhe o contato e envia."""
+    """Abre o WhatsApp com o texto escrito; a pessoa escolhe o contato e envia."""
     return "https://wa.me/?text=" + quote(texto)
+
+
+# ---------------------------------------------------------------- salvar / abrir
+def exportar_excel(tabelas: dict[str, pd.DataFrame]) -> bytes:
+    buf = io.BytesIO()
+    with pd.ExcelWriter(buf, engine="openpyxl") as w:
+        for chave, aba in ABAS_EXCEL.items():
+            df = tabelas.get(chave)
+            if df is None:
+                continue
+            com_algo(df).to_excel(w, sheet_name=aba, index=False)
+    return buf.getvalue()
+
+
+def importar_excel(conteudo: bytes) -> dict[str, pd.DataFrame]:
+    """Abre uma planilha salva pelo site (ou feita pela pessoa com as mesmas abas)."""
+    abas = pd.read_excel(io.BytesIO(conteudo), sheet_name=None, dtype=str, keep_default_na=False)
+    saida = {}
+    for chave, nome in ABAS_EXCEL.items():
+        if nome in abas:
+            saida[chave] = ajustar_colunas(abas[nome], COLUNAS[chave])
+    if not saida:
+        raise ValueError("Não achei as abas Quem vende, Quem compra, Negócios ou Checklist na planilha.")
+    return saida
