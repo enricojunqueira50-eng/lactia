@@ -8,7 +8,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agrocredit import (AVISO_DECISAO, agroscore, assistente, chat, dossie, expansao, financas, mercado,
+from agrocredit import (AVISO_DECISAO, agroscore, assistente, chat, dossie, expansao, financas, mercado, painel,
                         riscos, simulador, visual, whatsapp)
 from agrocredit.formato import brl, numero, pct, vezes
 from agrocredit.produtores import ATIVIDADES, Carteira, novo_produtor
@@ -25,25 +25,16 @@ def fundo_uri() -> str:
 FUNDO = fundo_uri()
 st.markdown(visual.css(FUNDO), unsafe_allow_html=True)
 
-MODULOS = ["🏠 Início", "📊 Análise de crédito", "🧮 Simulador", "🚜 Expansão", "📈 Mercado",
-           "🤖 Chat IA", "💬 WhatsApp", "🗂️ Carteira e cadastro"]
-VERDE, AZUL, DOURADO, VERMELHO = "#1f8a54", "#0b2540", "#d6a334", "#c0392b"
+VERDE, AZUL, DOURADO, VERMELHO = "#247A52", "#2E6FA7", "#C98A12", "#B5452F"
 
 ss = st.session_state
-if "modulo" not in ss:
-    ss.modulo = MODULOS[0]
 if "carteira" not in ss:
     ss.carteira = Carteira()
 if "ajustes_preco" not in ss:
     ss.ajustes_preco = {}
 carteira: Carteira = ss.carteira
-for _chave in ("modulo", "produtor_id"):          # trocas pedidas por telas (aplicadas antes dos widgets)
-    if f"_ir_{_chave}" in ss:
-        ss[_chave] = ss.pop(f"_ir_{_chave}")
-
-
-def ir_para(modulo: str) -> None:
-    ss.modulo = modulo
+if "_ir_produtor_id" in ss:                       # troca pedida por uma tela (aplicada antes dos widgets)
+    ss.produtor_id = ss.pop("_ir_produtor_id")
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -61,87 +52,221 @@ def historico_dolar():
 
 
 PRECOS = mercado.precos(ss.ajustes_preco)
-
-# ---------------------------------------------------------------- Barra lateral
-with st.sidebar:
-    st.markdown(visual.marca_html(), unsafe_allow_html=True)
-    st.radio("Módulos", MODULOS, key="modulo", label_visibility="collapsed")
-    st.divider()
-    produtores = carteira.todos()
-    nomes = {p["id"]: f"{p['nome']} ({p['uf']})" for p in produtores}
-    if ss.get("produtor_id") not in nomes:
-        ss.produtor_id = produtores[0]["id"]
-    st.selectbox("👤 Produtor em análise", list(nomes), format_func=nomes.get, key="produtor_id")
-    st.caption("Carteira de demonstração com dados fictícios.")
-
-PROD = carteira.buscar(ss.produtor_id)
-ANALISE = agroscore.calcular(PROD, PRECOS)
+produtores = carteira.todos()
+NOMES = {p["id"]: f"{p['nome']} ({p['uf']})" for p in produtores}
+if ss.get("produtor_id") not in NOMES:
+    ss.produtor_id = produtores[0]["id"]
 
 
-def grafico_barras_h(df, campo_x, campo_y, titulo_x, dominio=None, cor=VERDE, formato=",.0f"):
-    escala = alt.Scale(domain=dominio) if dominio else alt.Undefined
-    base = alt.Chart(df).encode(
-        y=alt.Y(f"{campo_y}:N", sort=None, title=None, axis=alt.Axis(labelLimit=260, labelFontSize=12)),
-        x=alt.X(f"{campo_x}:Q", title=titulo_x, scale=escala, axis=alt.Axis(grid=True, gridOpacity=.25)),
-        tooltip=[alt.Tooltip(f"{campo_y}:N", title="Item"), alt.Tooltip(f"{campo_x}:Q", title=titulo_x, format=formato)])
-    barras = base.mark_bar(color=cor, cornerRadiusEnd=4, height=18)
-    rotulos = base.mark_text(align="left", dx=5, fontSize=12, color="#24332b").encode(
-        text=alt.Text(f"{campo_x}:Q", format=formato))
-    return (barras + rotulos).properties(height=38 * len(df) + 20)
+# ---------------------------------------------------------------- Ajudas de navegação
+def ir(destino: str) -> None:
+    """Usado em botões (on_click): a troca de página acontece no começo da próxima execução."""
+    ss._ir_pagina = destino
 
 
-# ---------------------------------------------------------------- Telas
+def mandar_pergunta(texto: str) -> None:
+    """Leva uma pergunta para o Assistente IA (abre conversa nova se a atual já tiver mensagens)."""
+    if "conversas" not in ss:
+        c = chat.nova_conversa()
+        ss.conversas, ss.conversa_id = {c["id"]: c}, c["id"]
+    atual = ss.conversas.get(ss.get("conversa_id"))
+    if not atual or atual["msgs"]:
+        c = chat.nova_conversa()
+        ss.conversas[c["id"]] = c
+        ss.conversa_id = c["id"]
+    ss.chat_pendente = {"texto": texto, "anexos": []}
+
+
+def seletor_produtor(rotulo: str = "Produtor") -> None:
+    """Troca de produtor dentro da página (no celular a barra lateral fica escondida)."""
+    def trocar():
+        ss.produtor_id = ss["_prod_pagina"]
+    ss["_prod_pagina"] = ss.produtor_id
+    col, _ = st.columns([1, 1.25])
+    col.selectbox(rotulo, list(NOMES), format_func=NOMES.get, key="_prod_pagina", on_change=trocar)
+
+
+def cabecalho(titulo: str, descricao: str) -> None:
+    st.markdown(visual.titulo_html(titulo, descricao), unsafe_allow_html=True)
+
+
+def barra_cotacoes() -> None:
+    dolar, selic = dolar_selic()
+    curto = {"leite": ("/L", "Cepea"), "soja": ("/sc", "Cepea/Conab"), "milho": ("/sc", "Esalq/B3"), "boi": ("/@", "Cepea")}
+    itens = []
+    for k, ref in mercado.REFERENCIAS.items():
+        un, fonte = curto[k]
+        ajustado = k in ss.ajustes_preco
+        itens.append({"nome": ref["nome"].replace(" ao produtor", ""), "valor": f"R$ {numero(PRECOS[k], 2)}{un}",
+                      "fonte": "ajustado pelo analista" if ajustado else f"{fonte} · {ref['data']}"})
+    var = None
+    hist = historico_dolar()
+    if len(hist) >= 2 and hist[-2][1]:
+        var = hist[-1][1] / hist[-2][1] - 1
+    itens.append({"nome": "Dólar", "valor": f"R$ {numero(dolar, 2)}" if dolar else "indisponível",
+                  "fonte": "Banco Central", "variacao": var if dolar else None})
+    itens.append({"nome": "Selic", "valor": f"{numero(selic, 2)}% a.a." if selic else "indisponível",
+                  "fonte": "Banco Central"})
+    st.markdown(visual.ticker_html(itens), unsafe_allow_html=True)
+
+
+# ---------------------------------------------------------------- Tutorial do primeiro acesso
+@st.dialog("Bem-vindo à AgroCredit AI 👋", width="large")
+def tutorial():
+    st.markdown("Tecnologia complexa por trás, **simplicidade na frente**. Em 4 passos:")
+    passos = [
+        ("1️⃣", "Escolha o produtor", "No menu (ou no topo de cada página) fica o produtor em análise. "
+                                    "A demonstração já vem com 6 fazendas fictícias."),
+        ("2️⃣", "Veja a análise de crédito", "AgroScore, fluxo de caixa, dívidas e o que acontece se o preço cair ou vier seca."),
+        ("3️⃣", "Simule", "Teste valor, prazo, juros e carência e veja se a parcela cabe no caixa."),
+        ("4️⃣", "Pergunte à IA", "O botão 💬 fica em todas as páginas. Pergunte o que quiser ou envie um PDF."),
+    ]
+    for ic, tit, txt in passos:
+        st.markdown(visual.cartao_html(ic, tit, txt), unsafe_allow_html=True)
+        st.write("")
+    st.caption("Dica: passe o mouse (ou toque) no **?** ao lado dos números para ver o que eles significam.")
+    if st.button("Começar", type="primary", width="stretch"):
+        st.rerun()
+
+
+def abrir_tutorial():
+    ss.tutorial_visto = False
+    ss.tutorial_pedido = True
+
+
+# ---------------------------------------------------------------- Visão geral
+ATALHOS = {
+    "💰 Quero conseguir crédito": ("chat", "O que preciso para conseguir crédito rural e como aumentar minhas chances?"),
+    "📊 Analisar minhas finanças": ("analise", None),
+    "📈 Consultar preços": ("mercado", None),
+    "✂️ Reduzir meus custos": ("chat", "Onde dá para reduzir custos e melhorar a margem desta fazenda?"),
+    "🧮 Simular um financiamento": ("simulador", None),
+    "📄 Analisar um documento": ("chat", None),
+}
+
+
+def usar_atalho():
+    escolha = ss.get("home_atalho")
+    if not escolha:
+        return
+    ss.home_atalho = None
+    destino, pergunta = ATALHOS[escolha]
+    if pergunta:
+        mandar_pergunta(pergunta)
+    ss._ir_pagina = destino
+
+
 def tela_inicio():
-    st.markdown(visual.hero_html(FUNDO), unsafe_allow_html=True)
-    b1, b2, b3, _ = st.columns([1.3, 1.2, 1.3, 1])
-    b1.button("📊 Analisar produtor", type="primary", on_click=ir_para, args=(MODULOS[1],), width="stretch")
-    b2.button("🧮 Simular crédito", on_click=ir_para, args=(MODULOS[2],), width="stretch")
-    b3.button("💬 Ver o WhatsApp", on_click=ir_para, args=(MODULOS[6],), width="stretch")
+    st.markdown(visual.hero_html(FUNDO, chat.saudacao()), unsafe_allow_html=True)
 
-    linhas = []
-    for p in carteira.todos():
-        a = agroscore.calcular(p, PRECOS)
-        ped = p.get("pedido") or {}
-        linhas.append({"Produtor": p["nome"], "UF": p["uf"], "Atividade": p["atividade"],
-                       "AgroScore": a["score"], "Faixa": a["faixa"], "Pedido (R$)": ped.get("valor", 0),
-                       "DSCR com pedido": a["indicadores"]["dscr"], "Sugestão": agroscore.sugestao(a)[0]})
-    df = pd.DataFrame(linhas)
-    baixo = (df["Faixa"].isin(["A", "B"])).mean() if len(df) else 0
+    st.markdown('<div class="ac-pergunte">Como podemos ajudar hoje?</div>'
+                '<p class="ac-sub">Pergunte qualquer coisa: crédito, custos, mercado ou o manejo da fazenda.</p>',
+                unsafe_allow_html=True)
+    with st.container():
+        pergunta = st.chat_input("Pergunte qualquer coisa…", key="home_pergunta")
+    st.pills("Atalhos", list(ATALHOS), key="home_atalho", on_change=usar_atalho, label_visibility="collapsed")
+    if pergunta:
+        mandar_pergunta(pergunta)
+        st.switch_page(P["chat"])
+
+    linhas = painel.linhas_carteira(produtores, PRECOS)
+    k = painel.resumo_kpis(linhas)
     st.markdown(visual.numeros_html([
-        (str(len(df)), "produtores na carteira"),
-        (brl(df["Pedido (R$)"].sum()), "em crédito solicitado"),
-        (numero(df["AgroScore"].mean()) if len(df) else "—", "AgroScore médio"),
-        (pct(baixo), "da carteira em risco baixo (A/B)"),
+        (str(k["n"]), "produtores na carteira"),
+        (brl(k["pedido"]), "em crédito solicitado"),
+        (numero(k["score_medio"]) if k["score_medio"] is not None else "—", "AgroScore médio", "agroscore"),
+        (pct(k["risco_baixo"]), "da carteira em risco baixo", "risco_baixo"),
     ]), unsafe_allow_html=True)
 
-    alertas = df[df["DSCR com pedido"] < financas.DSCR_ALVO]
-    if len(alertas):
-        st.warning("⚠️ **Atenção:** " + ", ".join(alertas["Produtor"]) +
-                   f" ficam abaixo da cobertura de {vezes(financas.DSCR_ALVO)} com o crédito pedido.")
+    alertas = painel.alertas(produtores, PRECOS)
+    st.markdown(visual.insight_html("✨ Recomendações da IA",
+                                    painel.recomendacoes(linhas, alertas, PRECOS, mercado.REFERENCIAS)),
+                unsafe_allow_html=True)
 
-    st.markdown("### Carteira em análise")
-    st.dataframe(df.style.format({"Pedido (R$)": lambda v: brl(v), "DSCR com pedido": lambda v: vezes(v)}),
-                 hide_index=True, width="stretch")
+    aba1, aba2, aba3 = st.tabs(["📋 Carteira", "📅 Vencimentos", "🗺️ Mapa das fazendas"])
+    with aba1:
+        df = pd.DataFrame(linhas)
+        if len(df):
+            g = alt.Chart(df).mark_bar(cornerRadiusEnd=5, height=20).encode(
+                y=alt.Y("Produtor:N", sort="-x", title=None, axis=alt.Axis(labelLimit=240, labelFontSize=13)),
+                x=alt.X("AgroScore:Q", scale=alt.Scale(domain=[0, 1000]), title="AgroScore (0 a 1000)",
+                        axis=alt.Axis(gridOpacity=.25)),
+                color=alt.Color("Faixa:N", scale=alt.Scale(domain=list(painel.CORES_FAIXA_MAPA),
+                                                           range=list(painel.CORES_FAIXA_MAPA.values())),
+                                legend=alt.Legend(orient="top", title="Faixa")),
+                tooltip=["Produtor", "Atividade", "AgroScore", "Faixa",
+                         alt.Tooltip("Pedido (R$):Q", format=",.0f"), "Sugestão"])
+            st.altair_chart(g.properties(height=38 * len(df) + 40), width="stretch")
+            st.caption("👆 Toque em uma linha da tabela para abrir a análise do produtor.")
+            ev = st.dataframe(
+                df.style.format({"Pedido (R$)": lambda v: brl(v), "Cobertura da dívida": lambda v: vezes(v)}),
+                hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row", key="tabela_carteira",
+                column_config={"id": None, "Cobertura da dívida": st.column_config.Column(
+                    help=visual.DICAS["dscr"])})
+            linhas_sel = ev.selection.rows if ev and hasattr(ev, "selection") else []
+            if linhas_sel:
+                ss._ir_produtor_id = df.iloc[linhas_sel[0]]["id"]
+                ss._ir_pagina = "analise"
+                st.rerun()
+    with aba2:
+        venc = pd.DataFrame(painel.vencimentos(produtores))
+        if len(venc):
+            por_mes = venc.groupby(["ordem", "Mês"], as_index=False)["Valor"].sum().sort_values("ordem")
+            st.markdown(visual.numeros_html([(brl(v), f"vence em {m}") for m, v in zip(por_mes["Mês"], por_mes["Valor"])]),
+                        unsafe_allow_html=True)
+            mes = st.segmented_control("Mês", list(por_mes["Mês"]), default=por_mes["Mês"].iloc[0], key="venc_mes")
+            ver = venc[venc["Mês"] == mes] if mes else venc
+            st.dataframe(ver[["Mês", "Produtor", "Credor", "Tipo", "Valor"]].style.format({"Valor": lambda v: brl(v)}),
+                         hide_index=True, width="stretch")
+            st.caption("Parcelas das dívidas já existentes de cada produtor. Mensais aparecem todo mês; anuais no mês do vencimento.")
+        else:
+            st.info("Nenhuma parcela nos próximos 3 meses.")
+    with aba3:
+        pontos = []
+        for p, l in zip(produtores, linhas):
+            c = painel.coordenadas(p)
+            if c:
+                pontos.append({"lat": c[0], "lon": c[1], "cor": painel.CORES_FAIXA_MAPA.get(l["Faixa"], "#888888"),
+                               "tam": 9000 + (l["Pedido (R$)"] or 0) / 60, "Produtor": p["nome"]})
+        if pontos:
+            st.map(pd.DataFrame(pontos), latitude="lat", longitude="lon", color="cor", size="tam", zoom=3.4, height=420)
+            st.caption("Cor = faixa do AgroScore (verde A → vermelho E). Tamanho = valor do crédito pedido. "
+                       "Produtores cadastrados sem cidade conhecida aparecem na capital do estado.")
+        else:
+            st.info("Cadastre produtores com município e UF para vê-los no mapa.")
 
     st.markdown("### O que a plataforma faz")
     cartoes = [
-        ("📊", "Análise de crédito", "AgroScore, fluxo de caixa, endividamento, estresse e dossiê em PDF.", MODULOS[1]),
-        ("🧮", "Simulador", "Price ou SAC, carência e se a parcela cabe no caixa da fazenda.", MODULOS[2]),
-        ("🚜", "Expansão", "Vale a pena comprar vacas, trator ou pivô? VPL, TIR e payback.", MODULOS[3]),
-        ("📈", "Mercado", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", MODULOS[4]),
-        ("🤖", "Chat IA", "Converse como no Claude: perguntas livres, anexos em PDF e planilhas.", MODULOS[5]),
-        ("💬", "WhatsApp", "O produtor consulta, simula e lança despesas pelo celular.", MODULOS[6]),
+        ("📊", "Análise de crédito", "AgroScore, fluxo de caixa, dívidas, riscos e dossiê em PDF.", "analise"),
+        ("🧮", "Simulador de crédito", "Veja a parcela (Price ou SAC) e se ela cabe no caixa da fazenda.", "simulador"),
+        ("🚜", "Planejar investimento", "Vale a pena comprar vacas, trator ou pivô? Veja o retorno.", "investimento"),
+        ("📈", "Mercado agropecuário", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", "mercado"),
+        ("🤖", "Assistente IA", "Pergunte o que quiser e envie PDF ou planilhas para análise.", "chat"),
+        ("💬", "WhatsApp", "Veja como o produtor consulta e simula pelo celular.", "whatsapp"),
     ]
     cols = st.columns(2)
     for i, (ic, tit, txt, dest) in enumerate(cartoes):
         with cols[i % 2]:
             with st.container(border=True):
                 st.markdown(visual.cartao_html(ic, tit, txt), unsafe_allow_html=True)
-                st.button("Abrir →", key=f"abrir-{i}", on_click=ir_para, args=(dest,))
-    st.markdown(visual.aviso_html(AVISO_DECISAO), unsafe_allow_html=True)
+                st.page_link(P[dest], label="Abrir", icon=":material/arrow_forward:")
+    st.markdown(visual.aviso_html(AVISO_DECISAO + " Dados da demonstração são fictícios."), unsafe_allow_html=True)
+
+
+def grafico_barras_h(df, campo_x, campo_y, titulo_x, dominio=None, cor=VERDE, formato=",.0f"):
+    escala = alt.Scale(domain=dominio) if dominio else alt.Undefined
+    base = alt.Chart(df).encode(
+        y=alt.Y(f"{campo_y}:N", sort=None, title=None, axis=alt.Axis(labelLimit=260, labelFontSize=13)),
+        x=alt.X(f"{campo_x}:Q", title=titulo_x, scale=escala, axis=alt.Axis(grid=True, gridOpacity=.25)),
+        tooltip=[alt.Tooltip(f"{campo_y}:N", title="Item"), alt.Tooltip(f"{campo_x}:Q", title=titulo_x, format=formato)])
+    barras = base.mark_bar(color=cor, cornerRadiusEnd=4, height=18)
+    rotulos = base.mark_text(align="left", dx=5, fontSize=13, fontWeight=600).encode(
+        text=alt.Text(f"{campo_x}:Q", format=formato))
+    return (barras + rotulos).properties(height=38 * len(df) + 20)
 
 
 def tela_analise():
+    seletor_produtor()
     p, a = PROD, ANALISE
     ind, ped_info, ped = a["indicadores"], a["pedido"], PROD.get("pedido") or {}
     st.markdown(f"**{p['nome']}** · {p['municipio']}/{p['uf']} · {p['atividade']} · "
@@ -150,7 +275,7 @@ def tela_analise():
         st.caption(f"Pedido: {brl(ped['valor'])} — {ped.get('finalidade', '')} · {ped['prazo_meses']} meses · "
                    f"{pct(ped['taxa_aa'], 1)} a.a. · carência {ped.get('carencia_meses', 0)} meses · {ped.get('sistema')}")
 
-    abas = st.tabs(["🧾 Parecer", "💵 Fluxo de caixa", "🏦 Endividamento", "🌦️ Riscos e cenários", "📄 Dossiê PDF"])
+    abas = st.tabs(["🧾 Resumo e parecer", "💵 Fluxo de caixa", "🏦 Dívidas", "🌦️ E se…? (riscos)", "📄 Dossiê PDF"])
     with abas[0]:
         c1, c2 = st.columns([1, 2.2])
         with c1:
@@ -164,9 +289,9 @@ def tela_analise():
                             width="stretch")
         st.markdown(visual.numeros_html([
             (brl(ind["receita"]), "receita anual estimada"),
-            (brl(ind["geracao_caixa"]), f"geração de caixa (margem {pct(ind['margem'])})"),
-            (vezes(ind["dscr"]), f"cobertura da dívida com o pedido (alvo {vezes(financas.DSCR_ALVO)})"),
-            (brl(ped_info.get("capacidade", {}).get("credito_max", 0)), "capacidade de crédito estimada"),
+            (brl(ind["geracao_caixa"]), f"geração de caixa (margem {pct(ind['margem'])})", "geracao"),
+            (vezes(ind["dscr"]), f"cobertura da dívida com o pedido (alvo {vezes(financas.DSCR_ALVO)})", "dscr"),
+            (brl(ped_info.get("capacidade", {}).get("credito_max", 0)), "capacidade de crédito estimada", "capacidade"),
         ]), unsafe_allow_html=True)
         f1, f2 = st.columns(2)
         with f1:
@@ -214,7 +339,7 @@ def tela_analise():
         st.markdown(visual.numeros_html([
             (brl(ind["divida_total"]), "dívida total atual"),
             (brl(ind["patrimonio"]), "patrimônio declarado"),
-            (pct(ind["ltv"]), "dívida sobre patrimônio (LTV)"),
+            (pct(ind["ltv"]), "dívida sobre patrimônio (LTV)", "ltv"),
             (numero(ind["anos_para_quitar"], 1) + " anos" if ind["anos_para_quitar"] != float("inf") else "—",
              "para quitar com o caixa atual"),
         ]), unsafe_allow_html=True)
@@ -252,7 +377,7 @@ def tela_analise():
         st.info(f"🎯 Com o crédito pedido, o caixa aguenta uma queda de até **{pct(max(-eq, 0))}** nos preços antes de faltar "
                 "dinheiro para as parcelas." if eq < 0 else "🎯 Mesmo com os preços atuais, o caixa já não cobre as parcelas.")
 
-        st.markdown("#### 🧬 Gêmeo digital financeiro")
+        st.markdown("#### 🧪 Simulador da fazenda: e se…?")
         st.caption("Mexa nos controles e veja, na hora, o que acontece com o caixa da fazenda.")
         g1, g2, g3 = st.columns(3)
         vp = g1.slider("Preço dos produtos", -40, 30, 0, 5, format="%d%%")
@@ -262,7 +387,7 @@ def tela_analise():
         st.markdown(visual.numeros_html([
             (brl(g["receita"]), "receita anual"),
             (brl(g["geracao_caixa"]), "geração de caixa"),
-            (vezes(g["dscr"]), "cobertura da dívida"),
+            (vezes(g["dscr"]), "cobertura da dívida", "dscr"),
             (brl(g["resultado_mensal"]), "sobra (ou falta) por mês"),
         ]), unsafe_allow_html=True)
 
@@ -279,6 +404,7 @@ def tela_analise():
 
 
 def tela_simulador():
+    seletor_produtor("Simular para")
     ped = PROD.get("pedido") or {}
     c1, c2, c3 = st.columns(3)
     valor = c1.number_input("Valor do financiamento (R$)", 1_000.0, 100_000_000.0,
@@ -288,7 +414,8 @@ def tela_simulador():
                              value=ped.get("prazo_meses", 60) if ped.get("prazo_meses") in
                              [12, 24, 36, 48, 60, 72, 84, 96, 120, 144, 180] else 60)
     c4, c5 = st.columns(2)
-    carencia = c4.slider("Carência (meses, pagando só juros)", 0, min(36, prazo - 6), min(ped.get("carencia_meses", 0), prazo - 6))
+    carencia = c4.slider("Carência (meses, pagando só juros)", 0, min(36, prazo - 6), min(ped.get("carencia_meses", 0), prazo - 6),
+                         help=visual.DICAS["carencia"])
     sistema = c5.radio("Sistema", ["Price", "SAC"], horizontal=True,
                        index=1 if ped.get("sistema") == "SAC" else 0,
                        help="Price: parcelas iguais. SAC: parcelas começam maiores e vão diminuindo.")
@@ -298,7 +425,7 @@ def tela_simulador():
         (brl(r["primeira_parcela"], 2), "primeira parcela" + (" (depois da carência)" if carencia else "")),
         (brl(r["total_pago"]), "total pago"),
         (brl(r["total_juros"]), "total de juros"),
-        (brl(r["parcela_carencia"], 2) if carencia else "—", "parcela na carência (só juros)"),
+        (brl(r["parcela_carencia"], 2) if carencia else "—", "parcela na carência (só juros)", "carencia"),
     ]), unsafe_allow_html=True)
 
     anual = simulador.parcela_anual_tipica(tab, carencia)
@@ -329,7 +456,8 @@ def tela_simulador():
 
 
 def tela_expansao():
-    st.caption(f"Simulando para **{PROD['nome']}**. Escolha um projeto-modelo e ajuste os números.")
+    seletor_produtor("Planejar para")
+    st.caption("Escolha um projeto-modelo e ajuste os números.")
     modelo = st.selectbox("Projeto", list(expansao.PROJETOS_MODELO) + ["Outro (preencher)"])
     base = expansao.PROJETOS_MODELO.get(modelo, {"investimento": 300_000, "receita_adicional": 150_000,
                                                  "custo_adicional": 80_000, "vida_anos": 10})
@@ -348,10 +476,10 @@ def tela_expansao():
     av = expansao.avaliar(inv, rec, cus, int(vida), tma)
     imp = expansao.impacto_no_credito(PROD, PRECOS, inv, av["ganho_anual"], pct_fin, taxa, prazo)
     st.markdown(visual.numeros_html([
-        (brl(av["vpl"]), "VPL (valor criado hoje)"),
-        (pct(av["tir"], 1) if av["tir"] is not None else "—", "TIR (retorno ao ano)"),
-        (numero(av["payback"], 1) + " anos" if av["payback"] is not None else "não se paga", "payback"),
-        (f"{vezes(imp['dscr_antes'])} → {vezes(imp['dscr_depois'])}", "cobertura da dívida antes → depois"),
+        (brl(av["vpl"]), "valor criado hoje (VPL)", "vpl"),
+        (pct(av["tir"], 1) if av["tir"] is not None else "—", "retorno ao ano (TIR)", "tir"),
+        (numero(av["payback"], 1) + " anos" if av["payback"] is not None else "não se paga", "para o dinheiro voltar", "payback"),
+        (f"{vezes(imp['dscr_antes'])} → {vezes(imp['dscr_depois'])}", "cobertura da dívida antes → depois", "dscr"),
     ]), unsafe_allow_html=True)
     if av["vpl"] > 0 and imp["dscr_depois"] >= financas.DSCR_ALVO:
         st.success("✅ O projeto cria valor e o caixa suporta o financiamento.")
@@ -376,7 +504,7 @@ def tela_mercado():
     st.markdown(visual.numeros_html(
         [(f"R$ {numero(PRECOS[k], 2)}", f"{v['nome']} ({v['unidade'].replace('R$/', 'por ')})") for k, v in ref.items()]
         + [(f"R$ {numero(dolar, 2)}" if dolar else "—", "dólar hoje (Banco Central)"),
-           (f"{numero(selic, 2)}%" if selic else "—", "Selic meta ao ano (Banco Central)")]), unsafe_allow_html=True)
+           (f"{numero(selic, 2)}%" if selic else "—", "Selic meta ao ano (Banco Central)", "selic")]), unsafe_allow_html=True)
     st.caption("Leite, soja, milho e boi: " + " · ".join(f"{v['nome']}: {v['fonte']}, {v['data']}" for v in ref.values())
                + ". Dólar e Selic: API pública do Banco Central, atualizados ao abrir.")
 
@@ -401,10 +529,11 @@ def tela_mercado():
         extra = pedido.get("parcela_anual", 0)
         antes = financas.indicadores(p, PRECOS, parcela_extra_anual=extra)["dscr"]
         depois = financas.indicadores(p, PRECOS, choque_preco=-queda, parcela_extra_anual=extra)["dscr"]
-        linhas.append({"Produtor": p["nome"], "DSCR hoje": antes, "DSCR com a queda": depois,
+        linhas.append({"Produtor": p["nome"], "Cobertura hoje": antes, "Cobertura com a queda": depois,
                        "Situação": "OK" if depois >= financas.DSCR_ALVO else ("Apertado" if depois >= 1 else "Não paga")})
     df = pd.DataFrame(linhas)
-    st.dataframe(df.style.format({"DSCR hoje": vezes, "DSCR com a queda": vezes}), hide_index=True, width="stretch")
+    st.dataframe(df.style.format({"Cobertura hoje": vezes, "Cobertura com a queda": vezes}), hide_index=True, width="stretch",
+                 column_config={"Cobertura hoje": st.column_config.Column(help=visual.DICAS["dscr"])})
 
     hist = historico_dolar()
     if hist:
@@ -450,20 +579,23 @@ def tela_assistente():
                       args=(c["id"],), width="stretch", type="tertiary")
         if conv["msgs"]:
             st.button("🗑️ Apagar esta conversa", on_click=apagar, args=(conv["id"],), type="tertiary")
-        usar_dados = st.toggle(f"Usar os números de {PROD['nome']}", value=True, key="chat_usar_dados")
-        st.caption("🟢 IA ligada" if chave else "⚪ Modo sem IA (ative a chave para respostas livres)")
+        usar_dados = st.toggle("Usar os números do produtor selecionado", value=True, key="chat_usar_dados",
+                               help=f"Agora: {PROD['nome']}. Desligue para perguntas gerais.")
+        st.caption("🟢 IA completa ligada: pergunte o que quiser." if chave else
+                   "⚪ Modo básico: respondo sobre crédito e temas do campo. A IA completa ainda não foi ligada no site.")
 
     st.markdown(visual.chat_css(), unsafe_allow_html=True)
     pendente = ss.pop("chat_pendente", None)
 
     if not conv["msgs"] and not pendente:
         st.markdown(visual.boas_vindas_html(chat.saudacao()), unsafe_allow_html=True)
-        cols = st.columns(2)
-        for k, (ic, tit, perg) in enumerate(chat.SUGESTOES):
-            with cols[k % 2]:
-                if st.button(f"{ic} **{tit}**  \n{perg}", key=f"sug-{k}", width="stretch"):
-                    ss.chat_pendente = {"texto": perg, "anexos": []}
-                    st.rerun()
+        with st.container(key="ac_sugestoes"):
+            cols = st.columns(2)
+            for k, (ic, tit, perg) in enumerate(chat.SUGESTOES):
+                with cols[k % 2]:
+                    if st.button(f"{ic} **{tit}**  \n{perg}", key=f"sug-{k}", width="stretch"):
+                        ss.chat_pendente = {"texto": perg, "anexos": []}
+                        st.rerun()
 
     for k, m in enumerate(conv["msgs"]):
         with st.chat_message(m["role"], avatar="🌾" if m["role"] == "assistant" else None):
@@ -480,7 +612,7 @@ def tela_assistente():
                     ss.chat_pendente = {"refazer": True}
                     st.rerun()
 
-    entrada = st.chat_input("Pergunte à AgroCredit AI…", key="chat-input",
+    entrada = st.chat_input("Pergunte qualquer coisa…", key="chat-input",
                             accept_file="multiple", file_type=chat.TIPOS_ANEXO)
     if entrada:
         anexos, erros = [], []
@@ -532,7 +664,7 @@ def tela_assistente():
 
 
 def tela_whatsapp():
-    st.markdown(f"**Simulador da conversa** — você está no celular de **{PROD['nome']}**.")
+    seletor_produtor("Você está no celular de")
     if "wa" not in ss or ss.get("wa_produtor") != PROD["id"]:
         ss.wa = {"sessao": whatsapp.nova_sessao(PROD["id"]),
                  "msgs": [("bot", f"Olá, {PROD['nome']}! " + whatsapp.MENU)]}
@@ -623,14 +755,14 @@ def tela_carteira():
                 raise ValueError("Informe pelo menos um produto com volume anual.")
             salvo = carteira.adicionar(novo)
             ss._ir_produtor_id = salvo["id"]
-            ss._ir_modulo = MODULOS[1]
+            ss._ir_pagina = "analise"
             st.rerun()
         except ValueError as e:
             st.error(str(e))
 
     st.markdown("### Produtores cadastrados")
     if not carteira.cadastrados:
-        st.caption("Nenhum ainda. Os da demonstração aparecem na tela Início.")
+        st.caption("Nenhum ainda. Os da demonstração aparecem na Visão geral.")
     for p in carteira.cadastrados:
         c1, c2 = st.columns([4, 1])
         c1.markdown(f"**{p['nome']}** · {p.get('municipio', '')}/{p.get('uf', '')} · {p['atividade']}")
@@ -639,10 +771,96 @@ def tela_carteira():
             st.rerun()
 
 
-# ---------------------------------------------------------------- Navegação
-TELAS = {MODULOS[0]: tela_inicio, MODULOS[1]: tela_analise, MODULOS[2]: tela_simulador, MODULOS[3]: tela_expansao,
-         MODULOS[4]: tela_mercado, MODULOS[5]: tela_assistente, MODULOS[6]: tela_whatsapp, MODULOS[7]: tela_carteira}
+# ---------------------------------------------------------------- Páginas e menu por categorias
+def _pagina(funcao, titulo, icone, url, descricao="", default=False, cotacoes=True):
+    def rodar():
+        if cotacoes:
+            barra_cotacoes()
+        if descricao:
+            cabecalho(titulo, descricao)
+        funcao()
+    rodar.__name__ = f"pagina_{url}"
+    if default:
+        return st.Page(rodar, title=titulo, icon=icone, default=True)
+    return st.Page(rodar, title=titulo, icon=icone, url_path=url)
 
-if ss.modulo not in (MODULOS[0], MODULOS[5]):
-    st.markdown(visual.titulo_html(ss.modulo), unsafe_allow_html=True)
-TELAS[ss.modulo]()
+
+P = {
+    "inicio": _pagina(tela_inicio, "Visão geral", ":material/space_dashboard:", "visao-geral", default=True),
+    "chat": _pagina(tela_assistente, "Assistente IA", ":material/forum:", "assistente", cotacoes=False),
+    "analise": _pagina(tela_analise, "Análise de crédito", ":material/fact_check:", "analise",
+                       "AgroScore, fluxo de caixa, dívidas e cenários do produtor, com dossiê em PDF para o comitê."),
+    "simulador": _pagina(tela_simulador, "Simulador de crédito", ":material/calculate:", "simulador",
+                         "Veja quanto fica a parcela e se ela cabe no caixa da fazenda."),
+    "investimento": _pagina(tela_expansao, "Planejar investimento", ":material/agriculture:", "investimento",
+                            "Vale a pena comprar vacas, trator ou pivô? Veja o retorno e o efeito no crédito."),
+    "mercado": _pagina(tela_mercado, "Mercado agropecuário", ":material/trending_up:", "mercado",
+                       "Preços de referência com fonte e data, dólar e Selic ao vivo, e quem sofre se o preço cair."),
+    "produtores": _pagina(tela_carteira, "Produtores", ":material/groups:", "produtores",
+                          "Cadastre um produtor para analisar. Só com autorização dele (LGPD)."),
+    "whatsapp": _pagina(tela_whatsapp, "WhatsApp", ":material/chat:", "whatsapp",
+                        "Simulação: veja como o produtor consulta, simula e lança despesas pelo celular."),
+}
+SECOES = {
+    "Principal": ["inicio", "chat"],
+    "Financeiro": ["analise", "simulador", "investimento"],
+    "Agronegócio": ["mercado", "produtores"],
+    "Suporte": ["whatsapp"],
+}
+pagina_atual = st.navigation({s: [P[k] for k in ks] for s, ks in SECOES.items()}, position="hidden")
+
+if "_ir_pagina" in ss:
+    st.switch_page(P[ss.pop("_ir_pagina")])
+
+PROD = carteira.buscar(ss.produtor_id)
+ANALISE = agroscore.calcular(PROD, PRECOS)
+
+# ---------------------------------------------------------------- Busca global
+BUSCA = {f"📄 {pg.title}": ("pagina", k) for k, pg in P.items()}
+BUSCA.update({f"👤 {nome}": ("produtor", pid) for pid, nome in NOMES.items()})
+
+
+def buscar():
+    escolha = ss.get("busca")
+    ss.busca = None
+    if escolha not in BUSCA:
+        return
+    tipo, alvo = BUSCA[escolha]
+    if tipo == "produtor":
+        ss.produtor_id = alvo
+        ss._ir_pagina = "analise"
+    else:
+        ss._ir_pagina = alvo
+
+
+# ---------------------------------------------------------------- Barra lateral
+with st.sidebar:
+    st.markdown(visual.marca_html(), unsafe_allow_html=True)
+    st.selectbox("Buscar", list(BUSCA), index=None, key="busca", on_change=buscar,
+                 placeholder="🔎 Buscar página ou produtor…", label_visibility="collapsed")
+    for secao, chaves in SECOES.items():
+        st.markdown(visual.secao_html(secao), unsafe_allow_html=True)
+        for k in chaves:
+            st.page_link(P[k])
+    st.divider()
+    st.selectbox("👤 Produtor em análise", list(NOMES), format_func=NOMES.get, key="produtor_id")
+    alertas_sb = painel.alertas(produtores, PRECOS)
+    with st.popover(f"🔔 Alertas da carteira ({len(alertas_sb)})", width="stretch"):
+        if not alertas_sb:
+            st.markdown("Nenhum alerta. 🎉")
+        for al in alertas_sb:
+            st.markdown(f"{al['icone']} **{al['produtor']}**: {al['texto']}")
+    st.button("❔ Como usar o site", on_click=abrir_tutorial, type="tertiary")
+    st.caption("Carteira de demonstração com dados fictícios. Modo claro/escuro: menu ⋮ → Settings.")
+
+if not ss.get("tutorial_visto") and (pagina_atual.url_path == P["inicio"].url_path or ss.get("tutorial_pedido")):
+    ss.tutorial_visto = True
+    ss.tutorial_pedido = False
+    tutorial()
+
+pagina_atual.run()
+
+# Botão flutuante para perguntar à IA de qualquer página
+if pagina_atual.url_path != P["chat"].url_path:
+    with st.container(key="ac_fab"):
+        st.page_link(P["chat"], label="Pergunte à IA", icon="💬")

@@ -4,7 +4,7 @@ Plataforma de **inteligência de crédito rural** para bancos, cooperativas de c
 empresas do agronegócio. A IA transforma produção, preços, custos, dívidas e clima em um
 **parecer claro para o analista**. A decisão final é sempre humana.
 
-**Site (demonstração):** https://lactia.streamlit.app
+**Site (demonstração):** https://agrocredit-ai.streamlit.app
 
 ## O que tem no sistema
 
