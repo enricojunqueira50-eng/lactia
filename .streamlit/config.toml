@@ -1,5 +1,53 @@
-[theme]
-primaryColor = "#2f9e5b"
+[client]
+showSidebarNavigation = false
 
 [browser]
 gatherUsageStats = false
+
+# Identidade AgroCredit AI: verde-escuro, esmeralda, verde-claro, off-white e grafite.
+# Títulos em Manrope, textos e números em Inter.
+[theme]
+primaryColor = "#247A52"
+linkColor = "#1d6b46"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap"
+headingFont = "Manrope:https://fonts.googleapis.com/css2?family=Manrope:wght@600;700;800&display=swap"
+baseFontSize = 17
+baseRadius = "12px"
+buttonRadius = "full"
+headingFontSizes = ["2.9rem", "2rem", "1.45rem", "1.2rem", "1.05rem", "1rem"]
+headingFontWeights = [800, 800, 700, 700, 700, 600]
+metricValueFontSize = "1.9rem"
+metricValueFontWeight = 700
+chartCategoricalColors = ["#247A52", "#C98A12", "#2E6FA7", "#B5452F", "#7A5BA6", "#5E8C31"]
+
+[theme.light]
+backgroundColor = "#F5F6F2"
+secondaryBackgroundColor = "#E9EFE8"
+textColor = "#18211E"
+borderColor = "#D3DED5"
+dataframeHeaderBackgroundColor = "#E9EFE8"
+
+[theme.light.sidebar]
+backgroundColor = "#102E25"
+secondaryBackgroundColor = "#1A3D32"
+textColor = "#F2F6F0"
+primaryColor = "#B5DE87"
+borderColor = "#2C5446"
+linkColor = "#B5DE87"
+
+[theme.dark]
+backgroundColor = "#0E1A16"
+secondaryBackgroundColor = "#17261F"
+textColor = "#EEF3EC"
+borderColor = "#2A3D34"
+primaryColor = "#4FB37E"
+linkColor = "#8FD3A8"
+dataframeHeaderBackgroundColor = "#17261F"
+
+[theme.dark.sidebar]
+backgroundColor = "#0A1612"
+secondaryBackgroundColor = "#14261F"
+textColor = "#EEF3EC"
+primaryColor = "#B5DE87"
+borderColor = "#22372E"
+linkColor = "#B5DE87"
