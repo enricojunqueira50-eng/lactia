@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import io
+import re
 import time
 import uuid
 from datetime import datetime
@@ -20,9 +21,11 @@ LIMITE_ANEXO = 12_000          # caracteres de cada anexo enviados à IA
 TIPOS_ANEXO = ["pdf", "csv", "xlsx", "txt", "md"]
 
 SUGESTOES = [
-    ("💰", "Capacidade de pagamento", "Essa fazenda suporta o financiamento pedido?"),
-    ("📉", "Teste de estresse", "O que acontece com o caixa se o preço cair 15%?"),
-    ("📊", "Entender o AgroScore", "Explique o AgroScore deste produtor e o que melhoraria a nota."),
+    ("💰", "Quero conseguir crédito", "O que preciso para conseguir crédito rural e como aumentar minhas chances?"),
+    ("📊", "Analisar minhas finanças", "Essa fazenda suporta o financiamento pedido? Analise receita, custos e dívidas."),
+    ("📈", "Consultar preços do mercado", "Como estão os preços do leite, soja, milho, boi e o dólar?"),
+    ("✂️", "Reduzir meus custos", "Onde dá para reduzir custos e melhorar a margem desta fazenda?"),
+    ("🧮", "Simular um financiamento", "Simule um financiamento de R$ 300 mil em 5 anos a 10% ao ano. A parcela cabe no caixa?"),
     ("🌱", "Dúvida do campo", "Como fazer a calagem do solo antes do plantio?"),
 ]
 
@@ -79,12 +82,23 @@ def historico_para_ia(msgs: list[dict]) -> list[dict]:
             for m in msgs]
 
 
+def _precos_texto(precos: dict) -> str:
+    from .mercado import REFERENCIAS
+    linhas = [f"- **{v['nome']}:** R$ {precos.get(k, v['preco']):.2f} {v['unidade'].replace('R$/', 'por ')} "
+              f"({v['fonte']}, {v['data']})".replace(".", ",", 1) for k, v in REFERENCIAS.items()]
+    return ("**Preços de referência usados na análise:**\n\n" + "\n".join(linhas)
+            + "\n\nDólar e Selic ao vivo do Banco Central estão na barra de cotações e na página **Mercado agropecuário**.")
+
+
 def resposta_offline(pergunta: str, prod, precos, analise, anexos: list[dict] | None = None) -> str:
     """Resposta sem IA: regras de crédito, depois a base de temas do campo."""
+    q = assistente._norm(pergunta)
+    if re.search(r"(preco|cotac|mercado)", q) and not re.search(r"cair|queda|caiu|baix", q):
+        return _precos_texto(precos)
     base = (assistente.responder_offline(pergunta, prod, precos, analise) if prod else
             "No modo sem IA eu respondo sobre os temas do campo (solo, pasto, gado, sanidade, crédito rural...) "
-            "e, com **Usar os números do produtor** ligado, sobre a análise de crédito. "
-            "Para conversar sobre qualquer assunto, ative a IA (veja AGROCREDIT.md).")
+            "e, com **Usar os números do produtor selecionado** ligado, sobre a análise de crédito. "
+            "Para responder qualquer pergunta, a IA completa precisa estar ligada no site.")
     if "modo sem IA" not in base:
         resposta = base
     else:
