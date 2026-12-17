@@ -8,7 +8,8 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
-from agrocredit import (AVISO_DECISAO, agroscore, assistente, broker, chat, dossie, expansao, fazenda, financas, mercado,
+from agrocredit import (AVISO_DECISAO, agroscore, assistente, bancos, broker, chat, curral, dossie, expansao, fazenda,
+                        financas, mercado,
                         painel, riscos, simulador, visual, whatsapp)
 from agrocredit.formato import brl, numero, pct, vezes
 from agrocredit.produtores import ATIVIDADES, Carteira, novo_produtor
@@ -143,6 +144,8 @@ ATALHOS = {
     "🧮 Simular um financiamento": ("simulador", None),
     "📄 Analisar um documento": ("chat", None),
     "🌾 Dúvida da fazenda": ("fazenda", None),
+    "🐄 Meu curral": ("curral", None),
+    "🏦 Sou banco ou financeira": ("bancos", None),
     "🤝 Ser broker agro": ("broker", None),
 }
 
@@ -243,6 +246,8 @@ def tela_inicio():
         ("🧮", "Simulador de crédito", "Veja a parcela (Price ou SAC) e se ela cabe no caixa da fazenda.", "simulador"),
         ("🚜", "Planejar investimento", "Vale a pena comprar vacas, trator ou pivô? Veja o retorno.", "investimento"),
         ("📈", "Mercado agropecuário", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", "mercado"),
+        ("🏦", "Para bancos", "Plano Safra, teste de estresse da carteira e checklist de conformidade.", "bancos"),
+        ("🐄", "Meu curral", "Pesagens, vacinas, coberturas e partos, com alertas do que fazer.", "curral"),
         ("🤝", "Broker Agro", "Anote quem vende e quem compra, veja seu ganho e escreva sua proposta.", "broker"),
         ("🤖", "Assistente IA", "Pergunte o que quiser e envie PDF ou planilhas para análise.", "chat"),
         ("🌾", "Dúvidas da fazenda", "Lavoura, gado, pasto, solo, pragas, máquinas: pergunte o que quiser do campo.", "fazenda"),
@@ -1086,6 +1091,318 @@ def tela_broker():
                                   "contador e advogado."), unsafe_allow_html=True)
 
 
+# ---------------------------------------------------------------- Tabelas que não se perdem ao trocar de página
+def tabelas_persistentes(prefixo: str, iniciais: dict, aplicar) -> dict:
+    """Guarda tabelas editáveis na sessão. Devolve os valores atuais (com o que a pessoa acabou de digitar)."""
+    if f"{prefixo}_tab" not in ss:
+        ss[f"{prefixo}_tab"] = dict(iniciais)
+        ss[f"{prefixo}_cur"] = dict(iniciais)
+        ss[f"{prefixo}_ver"] = {k: 0 for k in iniciais}
+    tab, cur, ver = ss[f"{prefixo}_tab"], ss[f"{prefixo}_cur"], ss[f"{prefixo}_ver"]
+    for k in tab:
+        chave = f"{prefixo}_ed_{k}_{ver[k]}"
+        if chave in ss:
+            cur[k] = aplicar(k, tab[k], ss[chave])
+        else:
+            tab[k] = cur[k]
+    return cur
+
+
+def trocar_tabela(prefixo: str, k: str, df: pd.DataFrame) -> None:
+    ss[f"{prefixo}_tab"][k] = df
+    ss[f"{prefixo}_cur"][k] = df
+    ss[f"{prefixo}_ver"][k] += 1
+
+
+def editor(prefixo: str, k: str, config: dict, **extra) -> None:
+    st.data_editor(ss[f"{prefixo}_tab"][k], key=f"{prefixo}_ed_{k}_{ss[f'{prefixo}_ver'][k]}", hide_index=True,
+                   width="stretch", column_config=config, **extra)
+
+
+def brl_curto(v: float) -> str:
+    """R$ 12,3 mi / R$ 850 mil: cabe nos quadros de número no celular."""
+    if abs(v) >= 1e6:
+        return "R$ " + numero(v / 1e6, 1) + " mi"
+    if abs(v) >= 1e3:
+        return "R$ " + numero(v / 1e3, 0) + " mil"
+    return brl(v)
+
+
+def _txtcol(rot, ajuda=None):
+    return st.column_config.TextColumn(rot, help=ajuda, default="")
+
+
+# ---------------------------------------------------------------- Para bancos e financeiras
+def _aplicar_checklist(_k, base, estado):
+    df = base.copy()
+    for i, mud in (estado or {}).get("edited_rows", {}).items():
+        if "OK" in mud and int(i) in df.index:
+            df.at[int(i), "OK"] = bool(mud["OK"])
+    return df
+
+
+def tela_bancos():
+    """Ferramentas para bancos, cooperativas de crédito e financeiras."""
+    st.markdown(visual.numeros_html([
+        ("9%", "Pronamp ao ano (médio produtor)", "Taxa máxima do Plano Safra 2026/27."),
+        ("12,5%", "custeio empresarial ao ano", "Grande produtor, fora do Pronaf e Pronamp."),
+        ("0,5% a 7,5%", "Pronaf ao ano (agricultura familiar)", "Depende da linha e do produto."),
+        ("−1 ponto", "no custeio com práticas sustentáveis", bancos.NOTA_SUSTENTAVEL),
+    ]), unsafe_allow_html=True)
+
+    abas = ["📋 Linhas do Plano Safra", "🧪 Teste de estresse da carteira", "✅ Conformidade (MCR)"]
+    if ss.get("bc_aba") not in abas:
+        ss.bc_aba = abas[0]
+    aba = st.segmented_control("Seção", abas, key="bc_aba", label_visibility="collapsed") or abas[0]
+
+    if aba == abas[0]:
+        st.markdown(visual.titulo_html("Linhas de crédito rural", f"Taxas máximas da safra {bancos.SAFRA}."),
+                    unsafe_allow_html=True)
+        st.dataframe(bancos.tabela_linhas(), hide_index=True, width="stretch", column_config={
+            "Juros máx. (% a.a.)": st.column_config.ProgressColumn("Juros máx. (% a.a.)", format="%.1f%%",
+                                                                   min_value=0, max_value=13)})
+        st.caption(bancos.NOTA_SUSTENTAVEL)
+
+        st.markdown("#### 🎯 Em qual linha o produtor se encaixa?")
+        seletor_produtor()
+        receita = financas.indicadores(PROD, PRECOS)["receita"]
+        c1, c2 = st.columns([1.3, 1])
+        renda = c1.number_input("Renda bruta anual (R$)", 0.0, 1e10, float(round(receita, -3)), 10_000.0,
+                                format="%.0f", help="Já vem com a receita estimada do produtor selecionado.")
+        caf = c2.toggle("Tem CAF (agricultura familiar)", value=renda <= bancos.PRONAF_RENDA_MAX)
+        enq = bancos.enquadramento(renda, caf)
+        st.success(f"**{enq['grupo']}** · {enq['texto']}")
+
+        st.markdown("#### 🧮 Simular a parcela e ver se cabe no caixa")
+        linhas = enq["linhas"]
+        c1, c2 = st.columns(2)
+        linha = c1.selectbox("Linha", linhas["Linha"].tolist())
+        taxa = float(linhas.loc[linhas["Linha"] == linha, "Juros máx. (% a.a.)"].iloc[0])
+        valor = c2.number_input("Valor (R$)", 0.0, 1e9, 300_000.0, 10_000.0, format="%.0f")
+        c3, c4 = st.columns(2)
+        anos = c3.slider("Prazo (anos)", 1, 12, 5)
+        carencia = c4.slider("Carência (anos)", 0, min(3, anos - 1), 0) if anos > 1 else 0
+        parcela = bancos.parcela_price(valor, taxa, anos, carencia)
+        depois = financas.indicadores(PROD, PRECOS, parcela_extra_anual=parcela)
+        cabe = depois["dscr"] >= financas.DSCR_ALVO
+        st.markdown(visual.numeros_html([
+            (brl(parcela), "parcela por ano (Price)"),
+            (f"{taxa:.1f}%", "juros máximos ao ano"),
+            (vezes(depois["dscr"]), f"cobertura de {PROD['nome']} com a parcela", "dscr"),
+        ]), unsafe_allow_html=True)
+        (st.success if cabe else st.warning)(
+            "✅ Cabe no caixa com folga." if cabe else
+            f"⚠️ Fica apertado: a cobertura ficaria abaixo de {vezes(financas.DSCR_ALVO)}. Teste prazo maior ou valor menor.")
+        st.caption("Fontes: " + " · ".join(f"[{n}]({u})" for n, u in bancos.FONTES)
+                   + ". Confira sempre a norma vigente antes de contratar.")
+
+    elif aba == abas[1]:
+        st.markdown(visual.titulo_html("E se der errado?", "Veja quanto da carteira fica em risco num cenário ruim."),
+                    unsafe_allow_html=True)
+        nomes_c = list(bancos.CENARIOS)
+
+        def usar_cenario():
+            q, s, c, j = bancos.CENARIOS[ss.bc_cen or nomes_c[0]]
+            ss.bc_q, ss.bc_s, ss.bc_c, ss.bc_j = q, s, c, j
+        for k, v in zip(("bc_q", "bc_s", "bc_c", "bc_j"), (10, 0, 0, 0)):
+            ss.setdefault(k, v)
+        st.pills("Cenários prontos", nomes_c, key="bc_cen", on_change=usar_cenario)
+        c1, c2 = st.columns(2)
+        q = c1.slider("Queda no preço dos produtos", 0, 50, key="bc_q", format="%d%%")
+        s = c2.slider("Quebra de safra / produção", 0, 50, key="bc_s", format="%d%%")
+        c = c1.slider("Alta dos custos", 0, 40, key="bc_c", format="%d%%")
+        j = c2.slider("Alta dos juros (pontos)", 0, 8, key="bc_j", format="+%d")
+        with st.expander("⚙️ Suposições de risco (editáveis)"):
+            st.caption("Chance de não pagar em 12 meses por faixa do AgroScore, e quanto se perde depois das garantias. "
+                       "Troque pelos números do seu banco.")
+            pdf = pd.DataFrame({"Faixa": list(bancos.PD_PADRAO), "Chance de não pagar (%)": list(bancos.PD_PADRAO.values())})
+            pdf = st.data_editor(pdf, hide_index=True, disabled=["Faixa"], key="bc_pd")
+            lgd = st.slider("Perda se não pagar (LGD)", 0, 100, int(bancos.LGD_PADRAO), format="%d%%")
+        pd_faixa = dict(zip(pdf["Faixa"], pdf["Chance de não pagar (%)"].astype(float)))
+        df = bancos.estresse(carteira.todos(), PRECOS, q / 100, s / 100, c / 100, j, pd_faixa, lgd)
+        r = bancos.resumo_estresse(df)
+        st.markdown(visual.numeros_html([
+            (brl_curto(r["exposicao"]), "exposição total da carteira"),
+            (brl_curto(r["exposicao_risco"]), "em produtores apertados ou que não pagam"),
+            (f"{r['nao_paga']} de {len(df)}", "produtores que não pagam no cenário"),
+            (brl_curto(r["perda"]), f"perda esperada ({pct(r['pct_perda'])} da exposição)",
+             "Exposição × chance de não pagar × perda se não pagar. É uma estimativa."),
+        ]), unsafe_allow_html=True)
+        st.dataframe(df.style.format({"Exposição (R$)": brl, "Cobertura hoje": vezes, "Cobertura no cenário": vezes,
+                                      "Chance de não pagar": pct, "Perda esperada (R$)": brl}),
+                     hide_index=True, width="stretch")
+        if len(df):
+            g = alt.Chart(df).mark_bar(cornerRadiusEnd=4, height=22).encode(
+                x=alt.X("Perda esperada (R$):Q", title="Perda esperada (R$)"),
+                y=alt.Y("Produtor:N", sort="-x", title=None),
+                color=alt.Color("Situação:N", scale=alt.Scale(domain=["OK", "Apertado", "Não paga"],
+                                                              range=[VERDE, DOURADO, VERMELHO])),
+                tooltip=["Produtor", "Situação", alt.Tooltip("Perda esperada (R$):Q", format=",.0f")])
+            st.altair_chart(g.properties(height=40 * len(df) + 30), width="stretch")
+        with st.expander("📊 Comparar todos os cenários prontos"):
+            comp = []
+            for nome, (cq, cs, cc, cj) in bancos.CENARIOS.items():
+                rr = bancos.resumo_estresse(bancos.estresse(carteira.todos(), PRECOS, cq / 100, cs / 100, cc / 100, cj,
+                                                            pd_faixa, lgd))
+                comp.append({"Cenário": nome, "Não pagam": rr["nao_paga"], "Exposição em risco": brl(rr["exposicao_risco"]),
+                             "Perda esperada": brl(rr["perda"]), "% da carteira": pct(rr["pct_perda"])})
+            st.dataframe(pd.DataFrame(comp), hide_index=True, width="stretch")
+        st.download_button("⬇️ Baixar resultado (CSV)", df.to_csv(index=False, sep=";", decimal=",").encode("utf-8-sig"),
+                           file_name="estresse-carteira.csv", mime="text/csv", type="tertiary")
+        st.caption("Modelo simplificado para apoiar a decisão. Não substitui o modelo de risco e a política de crédito do banco.")
+
+    else:
+        st.markdown(visual.titulo_html("Conformidade do crédito rural",
+                                       "Marque o que já foi conferido. Os 5 primeiros itens são impedimentos do MCR 2-9."),
+                    unsafe_allow_html=True)
+        seletor_produtor()
+        pid = ss.produtor_id
+        if "bcc_tab" in ss and pid not in ss.bcc_tab:      # primeiro checklist deste produtor
+            ss.bcc_tab[pid] = ss.bcc_cur[pid] = bancos.checklist_df()
+            ss.bcc_ver[pid] = 0
+        cur = tabelas_persistentes("bcc", {pid: bancos.checklist_df()}, _aplicar_checklist)
+        feitos = int(cur[pid]["OK"].sum())
+        st.progress(feitos / len(cur[pid]), text=f"{feitos} de {len(cur[pid])} itens conferidos")
+        editor("bcc", pid, {"OK": st.column_config.CheckboxColumn("OK", width="small"),
+                            "Item": st.column_config.TextColumn("Item", width="large"),
+                            "Por quê": st.column_config.TextColumn("Por quê"),
+                            "Onde conferir": st.column_config.TextColumn("Onde conferir")},
+               disabled=["Item", "Por quê", "Onde conferir"])
+        parecer = bancos.parecer_conformidade(cur[pid], PROD["nome"])
+        st.code(parecer, language=None, wrap_lines=True)
+        st.download_button("⬇️ Baixar parecer (.txt)", parecer, file_name=f"conformidade-{pid}.txt", type="tertiary")
+        st.caption("Fontes: " + " · ".join(f"[{n}]({u})" for n, u in bancos.FONTES)
+                   + ". A consulta às bases oficiais é feita pelo analista do banco.")
+
+
+# ---------------------------------------------------------------- Meu curral
+def _aplicar_curral(k, base, estado):
+    return curral.com_edicoes(base, estado, curral.COLUNAS[k])
+
+
+def tela_curral():
+    """Controle do gado em tabelas livres: animais, pesagens, vacinas e reprodução."""
+    iniciais = {k: curral.tabela_vazia(c) for k, c in curral.COLUNAS.items()}
+    cur = tabelas_persistentes("cr", iniciais, _aplicar_curral)
+    area = ss.get("cr_area", 0.0)
+    r = curral.resumo(cur, area_ha=area)
+    st.markdown(visual.passos_html([
+        ("🐄", "Anote seus animais", "Brinco, categoria e lote, do jeito que você usa."),
+        ("⚖️", "Lance pesagens e manejos", "Peso, vacinas, vermífugos e coberturas."),
+        ("🔔", "Veja o que fazer", "Ganho de peso, doses atrasadas e partos chegando."),
+    ]), unsafe_allow_html=True)
+    st.markdown(visual.numeros_html([
+        (str(r["animais"]), "animais anotados"),
+        (f"{numero(r['gmd_medio'], 2)} kg/dia" if r["gmd_medio"] is not None else "—", "ganho médio de peso",
+         "GMD: quanto cada animal ganhou por dia entre a primeira e a última pesagem."),
+        (str(r["doses_atrasadas"]), f"doses atrasadas (+ {r['doses_proximas']} chegando)"),
+        (str(r["partos_30"]), "partos nos próximos 30 dias"),
+    ]), unsafe_allow_html=True)
+    avisos = curral.alertas(cur)
+    if avisos:
+        st.markdown(visual.insight_html("🔔 O que fazer agora", [f"{ic} {t}" for ic, t in avisos[:8]]),
+                    unsafe_allow_html=True)
+
+    abas = ["🐄 Animais", "⚖️ Pesagens", "💉 Vacinas e remédios", "🐮 Reprodução", "📊 Resumo"]
+    if ss.get("cr_aba") not in abas:
+        ss.cr_aba = abas[0]
+    aba = st.segmented_control("Seção", abas, key="cr_aba", label_visibility="collapsed") or abas[0]
+    dica = "✏️ Toque numa célula para escrever. Use **+** no fim da tabela para mais linhas. Datas: 05/03/2026."
+    data = lambda rot: _txtcol(rot, "Ex.: 05/03/2026")  # noqa: E731
+
+    if aba == abas[0]:
+        st.caption(dica)
+        editor("cr", "animais", {"Brinco": _txtcol("Brinco", "Número do brinco ou como você identifica"),
+                                 "Nome": _txtcol("Nome"),
+                                 "Categoria": _txtcol("Categoria", "Ex.: " + ", ".join(curral.CATEGORIAS)),
+                                 "Raça": _txtcol("Raça"), "Sexo": _txtcol("Sexo", "F ou M"),
+                                 "Nascimento": data("Nascimento"), "Lote": _txtcol("Lote"),
+                                 "Observações": _txtcol("Observações")}, num_rows="dynamic")
+    elif aba == abas[1]:
+        st.caption(dica + " Uma linha para cada pesagem de cada animal.")
+        editor("cr", "pesagens", {"Brinco": _txtcol("Brinco"), "Data": data("Data"),
+                                  "Peso (kg)": _txtcol("Peso (kg)", "Ex.: 350 ou 350,5"),
+                                  "Observações": _txtcol("Observações")}, num_rows="dynamic")
+        rend = st.slider("Rendimento de carcaça (para calcular arrobas)", 45, 60, 52, format="%d%%") / 100
+        gp = curral.ganho_de_peso(cur["pesagens"], rend)
+        if len(gp):
+            st.markdown("#### Resultado por animal")
+            st.dataframe(gp, hide_index=True, width="stretch", column_config={
+                "GMD (kg/dia)": st.column_config.NumberColumn(format="%.2f"),
+                "Arrobas (@)": st.column_config.NumberColumn(format="%.1f"),
+                "Primeiro peso (kg)": st.column_config.NumberColumn(format="%.0f"),
+                "Último peso (kg)": st.column_config.NumberColumn(format="%.0f")})
+            gg = gp.dropna(subset=["GMD (kg/dia)"])
+            if len(gg):
+                g = alt.Chart(gg).mark_bar(cornerRadiusEnd=4, height=22, color=VERDE).encode(
+                    x=alt.X("GMD (kg/dia):Q", title="Ganho médio diário (kg/dia)"), y=alt.Y("Brinco:N", sort="-x", title=None),
+                    tooltip=["Brinco", alt.Tooltip("GMD (kg/dia):Q", format=".2f")])
+                st.altair_chart(g.properties(height=40 * len(gg) + 30), width="stretch")
+        else:
+            st.info("Lance pelo menos duas pesagens do mesmo brinco, em datas diferentes, para ver o ganho de peso.")
+    elif aba == abas[2]:
+        st.caption(dica + " Em 'Brinco ou lote' pode escrever um animal, um lote ou 'Todos'.")
+        editor("cr", "sanidade", {"Brinco ou lote": _txtcol("Brinco ou lote"), "Data": data("Data"),
+                                  "Manejo": _txtcol("Manejo", "Vacina, vermífugo, carrapaticida, casqueamento…"),
+                                  "Produto": _txtcol("Produto"), "Próxima dose": data("Próxima dose"),
+                                  "Observações": _txtcol("Observações")}, num_rows="dynamic")
+        ag = curral.agenda_sanidade(cur["sanidade"])
+        if len(ag):
+            st.markdown("#### 📅 Agenda das próximas doses")
+            st.dataframe(ag, hide_index=True, width="stretch")
+        st.caption("Doses e produtos: siga a bula e o veterinário. Vacinas obrigatórias seguem o calendário do seu estado.")
+    elif aba == abas[3]:
+        st.caption(dica + " Diagnóstico: prenhe, vazia ou deixe em branco se ainda não fez o toque/ultrassom.")
+        editor("cr", "reproducao", {"Brinco": _txtcol("Brinco"), "Data da cobertura ou IA": data("Data da cobertura ou IA"),
+                                    "Touro ou sêmen": _txtcol("Touro ou sêmen"),
+                                    "Diagnóstico": _txtcol("Diagnóstico", "Prenhe, vazia ou em branco"),
+                                    "Observações": _txtcol("Observações")}, num_rows="dynamic")
+        cal = curral.calendario_partos(cur["reproducao"])
+        if len(cal):
+            st.markdown("#### 🗓️ Calendário de partos")
+            st.dataframe(cal, hide_index=True, width="stretch")
+            st.caption(f"Parto previsto = cobertura + {curral.GESTACAO_DIAS} dias (média; varia com a raça). "
+                       f"Secagem sugerida {curral.SECAGEM_ANTES_DIAS} dias antes do parto (gado de leite).")
+    else:
+        st.number_input("Área de pasto (hectares)", 0.0, 1e6, step=1.0, key="cr_area",
+                        help="Para calcular a lotação em UA por hectare.")
+        st.markdown(visual.numeros_html([
+            (numero(r["ua"], 1), "unidades animais (UA)", "1 UA = 450 kg de peso vivo, pela última pesagem."),
+            (numero(r["lotacao"], 2) + " UA/ha" if r["lotacao"] is not None else "—", "lotação do pasto"),
+            (str(r["vazias"]), "vacas/novilhas vazias"),
+        ]), unsafe_allow_html=True)
+        if r["por_categoria"]:
+            dc = pd.DataFrame({"Categoria": list(r["por_categoria"]), "Animais": list(r["por_categoria"].values())})
+            g = alt.Chart(dc).mark_bar(cornerRadiusEnd=4, height=22, color=VERDE).encode(
+                x=alt.X("Animais:Q", title="Animais"), y=alt.Y("Categoria:N", sort="-x", title=None),
+                tooltip=["Categoria", "Animais"])
+            st.altair_chart(g.properties(height=40 * len(dc) + 30), width="stretch")
+        st.page_link(P["fazenda"], label="Dúvida de manejo? Pergunte em Dúvidas da fazenda", icon="🌾")
+
+    with st.expander("💾 Salvar ou abrir sua planilha"):
+        st.download_button("⬇️ Baixar planilha do curral (Excel)", curral.exportar_excel(cur),
+                           file_name="meu-curral.xlsx", type="primary",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        c1, c2 = st.columns(2)
+        if c1.button("📋 Ver um exemplo"):
+            for k, df in curral.exemplo().items():
+                trocar_tabela("cr", k, df)
+            st.rerun()
+        if c2.button("🧹 Começar do zero"):
+            for k, c in curral.COLUNAS.items():
+                trocar_tabela("cr", k, curral.tabela_vazia(c))
+            st.rerun()
+        arq = st.file_uploader("Abrir planilha salva", type=["xlsx"], key="cr_upload")
+        if arq is not None and ss.get("cr_arquivo_lido") != (arq.name, arq.size):
+            try:
+                for k, df in curral.importar_excel(arq.getvalue()).items():
+                    trocar_tabela("cr", k, df)
+                ss.cr_arquivo_lido = (arq.name, arq.size)
+                st.rerun()
+            except Exception as e:
+                st.error(f"Não consegui abrir a planilha: {e}")
+
+
 # ---------------------------------------------------------------- Páginas e menu por categorias
 def _pagina(funcao, titulo, icone, url, descricao="", default=False, cotacoes=True):
     def rodar():
@@ -1112,6 +1429,11 @@ P = {
                             "Vale a pena comprar vacas, trator ou pivô? Veja o retorno e o efeito no crédito."),
     "mercado": _pagina(tela_mercado, "Mercado agropecuário", ":material/trending_up:", "mercado",
                        "Preços de referência com fonte e data, dólar e Selic ao vivo, e quem sofre se o preço cair."),
+    "bancos": _pagina(tela_bancos, "Para bancos", ":material/account_balance:", "bancos",
+                      "Para bancos, cooperativas e financeiras: linhas do Plano Safra, teste de estresse da carteira "
+                      "e checklist de conformidade do crédito rural."),
+    "curral": _pagina(tela_curral, "Meu curral", ":material/pets:", "curral",
+                      "Controle seus animais do seu jeito: pesagens, vacinas, coberturas e partos, com alertas."),
     "broker": _pagina(tela_broker, "Broker Agro", ":material/handshake:", "broker",
                       "Sua mesa de negócios do seu jeito: anote quem vende e quem compra, veja o resultado e "
                       "escreva sua proposta."),
@@ -1122,8 +1444,8 @@ P = {
 }
 SECOES = {
     "Principal": ["inicio", "chat", "fazenda"],
-    "Financeiro": ["analise", "simulador", "investimento"],
-    "Agronegócio": ["mercado", "broker", "produtores"],
+    "Financeiro": ["analise", "simulador", "investimento", "bancos"],
+    "Agronegócio": ["mercado", "curral", "broker", "produtores"],
     "Suporte": ["whatsapp"],
 }
 pagina_atual = st.navigation({s: [P[k] for k in ks] for s, ks in SECOES.items()}, position="hidden")
