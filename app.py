@@ -242,7 +242,7 @@ def tela_inicio():
         ("🧮", "Simulador de crédito", "Veja a parcela (Price ou SAC) e se ela cabe no caixa da fazenda.", "simulador"),
         ("🚜", "Planejar investimento", "Vale a pena comprar vacas, trator ou pivô? Veja o retorno.", "investimento"),
         ("📈", "Mercado agropecuário", "Leite, soja, milho, boi, dólar e Selic, e o efeito na carteira.", "mercado"),
-        ("🤝", "Broker Agro", "Conecte quem vende e quem compra, calcule a comissão e mande a proposta.", "broker"),
+        ("🤝", "Broker Agro", "Anote quem vende e quem compra, veja seu ganho e escreva sua proposta.", "broker"),
         ("🤖", "Assistente IA", "Pergunte o que quiser e envie PDF ou planilhas para análise.", "chat"),
         ("💬", "WhatsApp", "Veja como o produtor consulta e simula pelo celular.", "whatsapp"),
     ]
@@ -774,177 +774,214 @@ def tela_carteira():
 
 
 def tela_broker():
-    """Broker Agro: conectar quem vende e quem compra, com o risco de cada lado."""
-    if "broker_compradores" not in ss:
-        ss.broker_compradores = [dict(c) for c in broker.COMPRADORES_DEMO]
+    """Broker Agro: tabelas livres para quem vende, quem compra e os negócios; resultado e proposta do usuário."""
+    if "bk_tab" not in ss:
+        ss.bk_tab = {"ofertas": broker.tabela_vazia(broker.COL_OFERTAS),
+                     "procuras": broker.tabela_vazia(broker.COL_PROCURAS),
+                     "negocios": broker.tabela_vazia(broker.COL_NEGOCIOS),
+                     "checklist": broker.checklist_inicial()}
+        ss.bk_ver = {k: 0 for k in ss.bk_tab}
+        ss.bk_cur = dict(ss.bk_tab)
+
+    def chave(k):
+        return f"bk_ed_{k}_{ss.bk_ver[k]}"
+
+    # Valores atuais de cada tabela (com o que a pessoa acabou de digitar). Se a tabela saiu da tela,
+    # o último estado guardado vira a base, assim nada se perde ao trocar de seção ou de página.
+    for k in ss.bk_tab:
+        if chave(k) in ss:
+            ss.bk_cur[k] = broker.com_edicoes(ss.bk_tab[k], ss[chave(k)], broker.COLUNAS[k])
+        else:
+            ss.bk_tab[k] = ss.bk_cur[k]
+
+    def trocar(k, df):
+        """Mudança feita pelo sistema (levar encaixe, abrir planilha, limpar)."""
+        df = broker.ajustar_colunas(df, broker.COLUNAS[k])
+        ss.bk_tab[k] = df
+        ss.bk_cur[k] = df
+        ss.bk_ver[k] += 1
+
+    def tabela(k, config):
+        st.data_editor(ss.bk_tab[k], key=chave(k), num_rows="dynamic", hide_index=True, width="stretch",
+                       column_config=config)
+
+    texto = lambda rot, ajuda=None: st.column_config.TextColumn(rot, help=ajuda, default="")  # noqa: E731
+    preco = lambda rot: texto(rot, "Escreva como quiser: 120, 120,50 ou R$ 1.200")  # noqa: E731
+    qtd = texto("Quantidade", "Ex.: 1000 ou 1.000")
+
+    calc = broker.calcular(ss.bk_cur["negocios"])
+    r = broker.resumo(calc)
     st.markdown(visual.passos_html([
-        ("🔎", "Ache o negócio", "A IA cruza o que a carteira produz com quem quer comprar."),
-        ("🧮", "Calcule a comissão", "Veja quanto você ganha e quanto sobra para o produtor."),
-        ("✅", "Feche com segurança", "Checklist e risco de cada lado antes de mandar a proposta."),
+        ("📝", "Anote do seu jeito", "Quem vende, quem compra e seus negócios: qualquer produto, qualquer unidade."),
+        ("📊", "Veja o resultado", "O sistema cruza vendedor e comprador e calcula a sua comissão e o seu ganho."),
+        ("✍️", "Escreva sua proposta", "Com as suas palavras, e mande pelo WhatsApp."),
+    ]), unsafe_allow_html=True)
+    st.markdown(visual.numeros_html([
+        (str(r["n"]), "negócios anotados"),
+        (brl(r["aberto"]), "em negociação"),
+        (brl(r["fechado"]), "em negócios fechados"),
+        (brl(r["ganho_fechado"]), f"seu ganho nos fechados (+ {brl(r['ganho_previsto'])} previsto)",
+         "Comissão + margem de revenda. 'Previsto' soma os negócios ainda abertos."),
     ]), unsafe_allow_html=True)
 
-    abas = ["🔎 Oportunidades", "🧮 Calculadora e proposta", "✅ Negócio seguro", "🏢 Compradores"]
-    if ss.get("broker_aba") not in abas:
-        ss.broker_aba = abas[0]
-    aba = st.segmented_control("Seção", abas, key="broker_aba", label_visibility="collapsed")
-    aba = aba or abas[0]
-
-    def montar(op):
-        o, c = op["oferta"], op["comprador"]
-        ss.bk_produto = o["produto"]
-        ss.bk_volume = float(round(op["volume"]))
-        ss.bk_preco = float(round(op["preco"], 2))
-        ss.bk_uf = o["uf"]
-        ss.bk_janela = o["janela"]
-        ss.bk_prazo = int(c["prazo_pagamento_dias"])
-        ss.bk_para = c["nome"]
-        ss.bk_vendedor = {"nome": o["vendedor"], "agroscore": o["agroscore"], "faixa": o["faixa"],
-                          "restricao": o["restricao"]}
-        ss.bk_comprador = c["nome"]
-        ss.pop("bk_texto", None)
-        ss.broker_aba = abas[1]
+    abas = ["📦 Quem vende", "🛒 Quem compra", "🤝 Negócios e resultado", "✍️ Minha proposta", "✅ Checklist"]
+    if ss.get("bk_aba") not in abas:
+        ss.bk_aba = abas[0]
+    aba = st.segmented_control("Seção", abas, key="bk_aba", label_visibility="collapsed") or abas[0]
+    dica = "✏️ Toque numa célula para escrever. Use **+** no fim da tabela para mais linhas e a 🗑️ para apagar."
 
     if aba == abas[0]:
-        ofertas = broker.ofertas_da_carteira(produtores, PRECOS)
-        ops = broker.oportunidades(ofertas, ss.broker_compradores, minimo=40)
-        c1, c2 = st.columns([1.4, 1])
-        filtro = c1.pills("Produtos", sorted({o["oferta"]["produto"] for o in ops}),
-                          format_func=lambda k: broker.PRODUTOS_BROKER[k]["nome"], selection_mode="multi",
-                          key="bk_filtro", label_visibility="collapsed")
-        comissao = c2.slider("Sua comissão (%)", 0.1, 3.0, 1.0, 0.1, key="bk_com_lista",
-                             help="Use o percentual que você combinar. Serve só para estimar.") / 100
-        sem_restricao = st.toggle("Esconder vendedores com restrição", value=True, key="bk_sem_restr")
-        if filtro:
-            ops = [o for o in ops if o["oferta"]["produto"] in filtro]
-        if sem_restricao:
-            ops = [o for o in ops if not o["oferta"]["restricao"]]
-        melhores, vistos = [], set()
-        for op in ops:                                  # cada oferta conta uma vez (com o melhor comprador)
-            chave = (op["oferta"]["produtor_id"], op["oferta"]["produto"])
-            if chave not in vistos:
-                vistos.add(chave)
-                melhores.append(op)
-        na_mesa = sum(o["valor"] for o in melhores)
-        st.markdown(visual.numeros_html([
-            (str(len(ops)), "encaixes encontrados"),
-            (brl(na_mesa), "em negócios na mesa", "Soma de cada oferta com o seu melhor comprador (sem contar duas vezes)."),
-            (brl(na_mesa * comissao), f"comissão possível a {pct(comissao, 1)}"),
-            (f"{ops[0]['nota']}/100" if ops else "—", "melhor encaixe", "Nota de 0 a 100: volume, região, preço e "
-             "AgroScore do vendedor."),
-        ]), unsafe_allow_html=True)
-        if not ops:
-            st.info("Nenhum negócio com esses filtros. Cadastre compradores na aba 🏢 ou produtores na página Produtores.")
-        for k, op in enumerate(ops[:12]):
-            o, c = op["oferta"], op["comprador"]
-            info = broker.PRODUTOS_BROKER[o["produto"]]
-            with st.container(border=True):
-                a, b = st.columns([3, 1.1])
-                a.markdown(f"**{info['nome']}** · {o['vendedor']} ({o['uf']}) → **{c['nome']}** ({c['uf']})")
-                a.caption(f"{numero(op['volume'])} {info['unidade']} a R$ {numero(op['preco'], 2)} · lote de "
-                          f"{brl(op['valor'])} · sua comissão ≈ {brl(op['valor'] * comissao)} · disponível {o['janela']}")
-                a.caption("Por quê: " + "; ".join(op["motivos"]) + ".")
-                b.markdown(visual.nota_html(op["nota"]), unsafe_allow_html=True)
-                b.button("Montar proposta", key=f"bk_op_{k}", on_click=montar, args=(op,), width="stretch",
-                         type="primary" if k == 0 else "secondary")
-        st.markdown(visual.aviso_html("Compradores e preços ofertados da demonstração são fictícios, calculados a "
-                                      "partir do preço de referência. Volumes dos produtores = produção anual informada."),
-                    unsafe_allow_html=True)
+        st.caption(dica + " Escreva o produto do jeito que quiser (ex.: soja, café arábica, ureia, novilhas).")
+        tabela("ofertas", {"Vendedor": texto("Vendedor"), "Produto": texto("Produto"), "Quantidade": qtd,
+                           "Unidade": texto("Unidade", "sc, t, L, @, cabeças, kg…"),
+                           "Preço pedido (R$/un)": preco("Preço pedido (R$/un)"), "Local": texto("Local"),
+                           "Disponível em": texto("Disponível em"), "Observações": texto("Observações")})
 
     elif aba == abas[1]:
-        nomes = list(broker.PRODUTOS_BROKER)
-        if ss.get("bk_produto") not in nomes:
-            ss.bk_produto = "soja"
-        def trocar_produto():
-            ss.bk_preco = float(PRECOS.get(ss.bk_produto, 0.0))
-            for k in ("bk_para", "bk_uf", "bk_janela", "bk_prazo", "bk_vendedor", "bk_comprador"):
-                ss.pop(k, None)
-
-        if "bk_volume" not in ss:
-            ss.bk_volume = 10_000.0
-        if "bk_preco" not in ss:
-            ss.bk_preco = float(PRECOS.get(ss.bk_produto, 0.0))
-        c1, c2, c3 = st.columns(3)
-        produto = c1.selectbox("Produto", nomes, key="bk_produto", on_change=trocar_produto,
-                               format_func=lambda k: broker.PRODUTOS_BROKER[k]["nome"])
-        info = broker.PRODUTOS_BROKER[produto]
-        ref = PRECOS.get(produto)
-        volume = c2.number_input(f"Volume ({info['unidade_longa']})", 0.0, 1e9, step=1000.0, format="%.0f", key="bk_volume")
-        preco = c3.number_input(f"Preço por {info['unidade']} (R$)", 0.0, 1e7, step=0.5, format="%.2f", key="bk_preco",
-                                help=("Referência: R$ " + numero(ref, 2)) if ref else "Sem referência no sistema: use o preço combinado.")
-        d1, d2, d3, d4 = st.columns(4)
-        com_pct = d1.number_input("Comissão (%)", 0.0, 20.0, 1.0, 0.1, key="bk_com_pct") / 100
-        com_fixa = d2.number_input(f"ou R$ por {info['unidade']}", 0.0, 1e5, 0.0, 0.1, key="bk_com_fixa")
-        frete = d3.number_input(f"Frete R$/{info['unidade']}", 0.0, 1e5, 0.0, 0.5, key="bk_frete",
-                                help="Deixe 0 se o comprador busca na fazenda.")
-        quem = d4.radio("Quem paga a comissão", ["comprador", "vendedor"], key="bk_quem", horizontal=True)
-        r = broker.calcular_negocio(volume, preco, com_pct, com_fixa, frete, ref, quem)
-        itens = [(brl(r["bruto"]), "valor do lote"),
-                 (brl(r["comissao"]), "sua comissão de broker"),
-                 (brl(r["liquido_vendedor"]), "fica para o produtor"),
-                 ((("+" if r["vs_referencia"] >= 0 else "") + pct(r["vs_referencia"], 1)) if "vs_referencia" in r else "—",
-                  "preço contra a referência Cepea")]
-        st.markdown(visual.numeros_html(itens), unsafe_allow_html=True)
-        if "vs_referencia" in r and r["vs_referencia"] < -0.05:
-            st.warning("⚠️ Preço mais de 5% abaixo da referência: confira qualidade, frete e prazo antes de oferecer.")
-        st.markdown("#### 📲 Proposta pronta")
-        texto_padrao = broker.proposta_texto(produto, volume, preco, ss.get("bk_uf", "") or "—", ss.get("bk_janela", ""),
-                                             ss.get("bk_prazo"), ss.get("bk_para", ""))
-        texto = st.text_area("Mensagem (pode editar)", texto_padrao, height=230, key=f"bk_texto_{hash(texto_padrao)}")
-        b1, b2 = st.columns(2)
-        b1.link_button("📲 Abrir no WhatsApp", broker.link_whatsapp(texto), type="primary", width="stretch")
-        b2.download_button("⬇️ Baixar proposta", texto, file_name="proposta-broker-agro.txt", width="stretch")
-        st.caption("O WhatsApp abre com a mensagem escrita; você escolhe o contato e envia. "
-                   "O nome do produtor só vai depois que o comprador mostrar interesse.")
+        st.caption(dica)
+        tabela("procuras", {"Comprador": texto("Comprador"), "Produto": texto("Produto"), "Quantidade": qtd,
+                            "Unidade": texto("Unidade", "sc, t, L, @, cabeças, kg…"),
+                            "Preço que paga (R$/un)": preco("Preço que paga (R$/un)"), "Local": texto("Local"),
+                            "Pagamento": texto("Pagamento", "Ex.: à vista, 30 dias"),
+                            "Observações": texto("Observações")})
 
     elif aba == abas[2]:
-        vend = ss.get("bk_vendedor")
-        if vend:
-            st.markdown(f"**Negócio:** {vend['nome']} → {ss.get('bk_comprador', '')}")
-            st.markdown(visual.numeros_html([
-                (str(vend["agroscore"]), f"AgroScore do vendedor (faixa {vend['faixa']})", "agroscore"),
-                ("⚠️ sim" if vend["restricao"] else "não", "restrição ativa"),
-            ]), unsafe_allow_html=True)
+        enc = broker.encaixes(ss.bk_cur["ofertas"], ss.bk_cur["procuras"])
+
+        def levar(e):
+            df = ss.bk_cur["negocios"].copy()
+            vazias = df.index[df["Produto"].map(lambda v: not str(v or "").strip())]
+            linha = broker.encaixe_para_negocio(e)
+            if len(vazias):
+                for c, v in linha.items():
+                    df.at[vazias[0], c] = v
+            else:
+                df = pd.concat([df, pd.DataFrame([linha])], ignore_index=True)
+            trocar("negocios", df)
+            st.toast(f"{e['produto']} foi para Meus negócios ✅")
+
+        with st.expander(f"💡 Encaixes entre quem vende e quem compra ({len(enc)})", expanded=bool(enc)):
+            if not enc:
+                st.caption("Anote em **Quem vende** e **Quem compra** o mesmo produto e os encaixes aparecem aqui.")
+            for k, e in enumerate(enc[:15]):
+                with st.container(border=True):
+                    a, b = st.columns([3, 1.1])
+                    lado_v = e["vendedor"] or "vendedor"
+                    lado_c = e["comprador"] or "comprador"
+                    a.markdown(f"**{e['produto']}** · {lado_v}{' (' + e['local_venda'] + ')' if e['local_venda'] else ''}"
+                               f" → **{lado_c}**{' (' + e['local_compra'] + ')' if e['local_compra'] else ''}")
+                    info = [f"{numero(e['quantidade'])} {e['unidade']}".strip() if e["quantidade"] else ""]
+                    if e["diferenca_un"] is not None:
+                        info.append(f"compra R$ {numero(e['preco_compra'], 2)} · venda R$ {numero(e['preco_venda'], 2)}"
+                                    f" · diferença {brl(e['diferenca_total'])}")
+                    a.caption(" · ".join(i for i in info if i) or "Preencha quantidade e preços para ver a diferença.")
+                    if not e["unidades_ok"]:
+                        a.caption("⚠️ As unidades são diferentes: confira antes de fechar.")
+                    if e["diferenca_un"] is not None and e["diferenca_un"] < 0:
+                        a.caption("⚠️ O comprador paga menos do que o vendedor pede.")
+                    b.button("➕ Levar para negócios", key=f"bk_levar_{k}", on_click=levar, args=(e,), width="stretch")
+
+        st.markdown("#### Meus negócios")
+        st.caption(dica + " Preencha só o que quiser: com **comissão (%)** o sistema calcula sua comissão; "
+                   "com **preço de compra e de venda** calcula a margem se você revender.")
+        tabela("negocios", {
+            "Produto": texto("Produto"), "Vendedor": texto("Vendedor"), "Comprador": texto("Comprador"),
+            "Quantidade": qtd, "Unidade": texto("Unidade"),
+            "Preço de compra (R$/un)": preco("Preço de compra (R$/un)"),
+            "Preço de venda (R$/un)": preco("Preço de venda (R$/un)"),
+            "Comissão (%)": texto("Comissão (%)", "Ex.: 1,5 ou 2%"),
+            "Frete (R$/un)": preco("Frete (R$/un)"), "Entrega": texto("Entrega"), "Pagamento": texto("Pagamento"),
+            "Status": st.column_config.SelectboxColumn("Status", options=broker.STATUS, required=True)})
+
+        st.markdown("#### 📊 Resultado")
+        if not len(calc):
+            st.info("Preencha pelo menos o **produto** de um negócio para ver o resultado.")
         else:
-            st.caption("Escolha um negócio em 🔎 Oportunidades para ver o risco do vendedor aqui.")
-        feitos = 0
-        for chave, texto in broker.CHECKLIST:
-            if st.checkbox(texto, key=f"bk_chk_{chave}"):
-                feitos += 1
-        st.progress(feitos / len(broker.CHECKLIST), text=f"{feitos} de {len(broker.CHECKLIST)} itens conferidos")
-        if feitos == len(broker.CHECKLIST):
-            st.success("✅ Tudo conferido. Negócio pronto para fechar.")
-        st.markdown(visual.aviso_html("Contratos, impostos e registro da atividade de corretagem: confirme com seu "
-                                      "contador e advogado. A AgroCredit apoia a análise; quem decide é você."),
-                    unsafe_allow_html=True)
+            ver = calc[["Produto", "Comprador", "Status", "Valor do negócio", "Sua comissão", "Margem de revenda",
+                        "Seu ganho"]]
+            st.dataframe(ver.style.format({c: lambda v: brl(v) for c in ver.columns[3:]}), hide_index=True,
+                         width="stretch")
+            graf = calc.groupby(["Produto", "Status"], as_index=False)["Seu ganho"].sum()
+            if graf["Seu ganho"].abs().sum() > 0:
+                st.altair_chart(alt.Chart(graf).mark_bar(cornerRadiusEnd=4, height=22).encode(
+                    x=alt.X("Seu ganho:Q", title="Seu ganho (R$)"), y=alt.Y("Produto:N", title=None, sort="-x"),
+                    color=alt.Color("Status:N", scale=alt.Scale(domain=broker.STATUS,
+                                                                range=["#2E6FA7", "#C98A12", "#247A52", "#9AA5A0"]),
+                                    legend=alt.Legend(orient="top", title=None)),
+                    tooltip=["Produto", "Status", alt.Tooltip("Seu ganho:Q", format=",.2f")],
+                ).properties(height=max(120, 42 * graf["Produto"].nunique())), width="stretch")
+            if r["perdas"]:
+                st.warning(f"⚠️ {r['perdas']} negócio(s) com ganho negativo: o frete ou o preço de compra passam o de venda.")
+
+    elif aba == abas[3]:
+        negs = broker.preenchidas(ss.bk_cur["negocios"])
+        rotulos = {i: f"{row['Produto']}" + (f" → {row['Comprador']}" if str(row['Comprador'] or '').strip() else "")
+                   for i, row in negs.iterrows()}
+
+        def inserir():
+            i = ss.get("bk_prop_neg")
+            campos = ss.get("bk_prop_campos") or []
+            if i is None or not campos:
+                return
+            trecho = broker.linhas_do_negocio(negs.loc[i].to_dict(), campos)
+            atual = ss.get("bk_prop_texto", "")
+            ss.bk_prop_texto = (atual.rstrip() + "\n\n" if atual.strip() else "") + trecho
+
+        st.caption("Escreva a proposta com as suas palavras. Se quiser, puxe dados de um negócio para dentro do texto.")
+        if rotulos:
+            c1, c2 = st.columns([1.2, 2])
+            c1.selectbox("Puxar dados de (opcional)", list(rotulos), format_func=rotulos.get, index=None,
+                         placeholder="Escolha um negócio", key="bk_prop_neg")
+            c2.pills("O que colocar", broker.CAMPOS_PROPOSTA, selection_mode="multi", key="bk_prop_campos")
+            st.button("➕ Colocar no meu texto", on_click=inserir,
+                      disabled=ss.get("bk_prop_neg") is None or not ss.get("bk_prop_campos"))
+        st.text_area("Sua proposta", key="bk_prop_texto", height=260,
+                     placeholder="Ex.: Bom dia! Tenho uma oportunidade de soja para entrega em março…")
+        texto_final = ss.get("bk_prop_texto", "").strip()
+        st.caption(f"{len(texto_final)} caracteres")
+        if texto_final:
+            b1, b2 = st.columns(2)
+            b1.link_button("📲 Abrir no WhatsApp", broker.link_whatsapp(texto_final), type="primary", width="stretch")
+            b2.download_button("⬇️ Baixar proposta", texto_final, file_name="minha-proposta.txt", width="stretch")
+            with st.expander("📋 Copiar o texto"):
+                st.code(texto_final, language=None, wrap_lines=True)
+            st.caption("O WhatsApp abre com o seu texto escrito; você escolhe o contato e envia.")
 
     else:
-        df = pd.DataFrame([{"Comprador": c["nome"], "Tipo": c.get("tipo", ""), "UF": c["uf"],
-                            "Produto": broker.PRODUTOS_BROKER[c["produto"]]["nome"], "Quer comprar": c["volume"],
-                            "Paga sobre a referência": c["premio"], "Pagamento (dias)": c["prazo_pagamento_dias"]}
-                           for c in ss.broker_compradores])
-        st.dataframe(df.style.format({"Quer comprar": lambda v: numero(v), "Paga sobre a referência": lambda v: pct(v, 1)}),
-                     hide_index=True, width="stretch")
-        st.caption("Os 6 primeiros são fictícios (demonstração). Os que você cadastrar ficam só nesta sessão.")
-        with st.form("novo_comprador", clear_on_submit=True):
-            st.markdown("**Cadastrar comprador**")
-            f1, f2, f3 = st.columns([2, .7, 1.2])
-            nome = f1.text_input("Nome do comprador *")
-            uf = f2.text_input("UF", max_chars=2)
-            prod = f3.selectbox("Produto", list(broker.PRODUTOS_BROKER),
-                                format_func=lambda k: broker.PRODUTOS_BROKER[k]["nome"])
-            g1, g2, g3 = st.columns(3)
-            vol = g1.number_input("Quer comprar (volume)", 0.0, 1e9, 10_000.0, 1000.0, format="%.0f")
-            premio = g2.number_input("Paga sobre a referência (%)", -30.0, 30.0, 0.0, 0.5)
-            prazo = g3.number_input("Pagamento (dias)", 0, 365, 30)
-            if st.form_submit_button("Adicionar", type="primary"):
-                if not nome.strip() or len(uf.strip()) != 2:
-                    st.error("Informe o nome e a UF (2 letras).")
-                else:
-                    ss.broker_compradores.append({"id": f"U{len(ss.broker_compradores) + 1:02d}", "nome": nome.strip(),
-                                                  "uf": uf.strip().upper(), "produto": prod, "volume": vol,
-                                                  "premio": premio / 100, "prazo_pagamento_dias": int(prazo),
-                                                  "tipo": "Cadastrado"})
-                    st.success(f"{nome.strip()} adicionado. Veja os encaixes em 🔎 Oportunidades.")
+        st.caption("Sua lista de conferência antes de fechar. Mude os itens, acrescente ou apague à vontade.")
+        tabela("checklist", {"Feito": st.column_config.CheckboxColumn("Feito", width="small"),
+                             "Item": texto("Item")})
+        chk = broker.preenchidas(ss.bk_cur["checklist"], "Item")
+        if len(chk):
+            feitos = int(chk["Feito"].fillna(False).astype(bool).sum())
+            st.progress(feitos / len(chk), text=f"{feitos} de {len(chk)} itens conferidos")
+            if feitos == len(chk):
+                st.success("✅ Tudo conferido.")
+
+    with st.expander("💾 Salvar ou abrir sua planilha"):
+        st.caption("Suas tabelas ficam guardadas enquanto o site estiver aberto. Para guardar de vez, baixe a planilha "
+                   "e abra de novo quando voltar.")
+        s1, s2 = st.columns(2)
+        s1.download_button("⬇️ Baixar minhas tabelas (Excel)", broker.exportar_excel(ss.bk_cur),
+                           file_name="broker-agro.xlsx", width="stretch",
+                           mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+
+        def limpar():
+            for k in list(ss.bk_tab):
+                trocar(k, broker.checklist_inicial() if k == "checklist" else broker.tabela_vazia(broker.COLUNAS[k]))
+            ss.bk_prop_texto = ""
+        s2.button("🧹 Começar do zero", on_click=limpar, width="stretch")
+        arq = st.file_uploader("Abrir planilha salva", type=["xlsx"], key="bk_arquivo")
+        if arq is not None and ss.get("bk_arquivo_lido") != arq.file_id:
+            try:
+                for k, df in broker.importar_excel(arq.getvalue()).items():
+                    trocar(k, df)
+                ss.bk_arquivo_lido = arq.file_id
+                st.rerun()
+            except Exception as erro:
+                st.error(f"Não consegui abrir essa planilha: {erro}")
+    st.markdown(visual.aviso_html("Contratos, impostos e registro da atividade de corretagem: confirme com seu "
+                                  "contador e advogado."), unsafe_allow_html=True)
 
 
 # ---------------------------------------------------------------- Páginas e menu por categorias
@@ -973,8 +1010,8 @@ P = {
     "mercado": _pagina(tela_mercado, "Mercado agropecuário", ":material/trending_up:", "mercado",
                        "Preços de referência com fonte e data, dólar e Selic ao vivo, e quem sofre se o preço cair."),
     "broker": _pagina(tela_broker, "Broker Agro", ":material/handshake:", "broker",
-                      "Conecte quem vende e quem compra no agro, sem estoque e sem fazenda: ache o negócio, calcule "
-                      "sua comissão e mande a proposta pelo WhatsApp."),
+                      "Sua mesa de negócios do seu jeito: anote quem vende e quem compra, veja o resultado e "
+                      "escreva sua proposta."),
     "produtores": _pagina(tela_carteira, "Produtores", ":material/groups:", "produtores",
                           "Cadastre um produtor para analisar. Só com autorização dele (LGPD)."),
     "whatsapp": _pagina(tela_whatsapp, "WhatsApp", ":material/chat:", "whatsapp",
